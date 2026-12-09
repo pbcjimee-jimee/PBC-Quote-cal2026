@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { safeErrorMessage } from './action-error'
-import { areaDeleteSchema, areaSchema, areaUpdateSchema } from '@/lib/validators'
+import { areaDeleteSchema, areaSchema, areaUpdateSchema, type AreaInput } from '@/lib/validators'
 import { requireRole } from '@/lib/security/require-app-user'
 import { createClient } from '@/lib/supabase/server'
 import type { Database } from '@/lib/supabase/types'
@@ -55,7 +55,16 @@ export async function listAreas(): Promise<ActionResult<AreaRecord[]>> {
   }
 }
 
-export async function createArea(input: unknown): Promise<ActionResult<AreaRecord>> {
+async function findMatchingArea(supabase: Awaited<ReturnType<typeof createClient>>, area: AreaInput): Promise<AreaRecord | null> {
+  const literalName = area.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const { data, error } = await supabase.from('quote_areas').select('*')
+    .eq('scope', area.scope).regexIMatch('name', `^[[:space:]]*${literalName}[[:space:]]*$`)
+    .order('active', { ascending: false }).order('id').limit(1).maybeSingle()
+  if (error) throw error
+  return data ? rowToArea(data) : null
+}
+
+export async function createArea(input: unknown, onDuplicate: 'reject' | 'reuse' = 'reject'): Promise<ActionResult<AreaRecord>> {
   const parsed = areaSchema.safeParse(input)
   if (!parsed.success) {
     return { ok: false, error: parsed.error.message }
@@ -73,6 +82,10 @@ export async function createArea(input: unknown): Promise<ActionResult<AreaRecor
     if (!allowedUser.ok) return allowedUser
 
     const supabase = await createClient()
+    if (onDuplicate === 'reuse') {
+      const existing = await findMatchingArea(supabase, parsed.data)
+      if (existing) return { ok: true, data: existing }
+    }
     const { data, error } = await supabase
       .from('quote_areas')
       .insert({
@@ -84,6 +97,11 @@ export async function createArea(input: unknown): Promise<ActionResult<AreaRecor
       .select('*')
       .single()
 
+    if (onDuplicate === 'reuse' && error?.code === '23505') {
+      // Another request may have created this area after the lookup.
+      const existing = await findMatchingArea(supabase, parsed.data)
+      if (existing) return { ok: true, data: existing }
+    }
     if (error) return { ok: false, error: safeErrorMessage(error, 'areas.createArea') }
     revalidateAreaConsumers()
     return { ok: true, data: rowToArea(data) }

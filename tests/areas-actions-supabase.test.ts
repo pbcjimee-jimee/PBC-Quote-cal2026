@@ -136,6 +136,29 @@ describe('area actions against Supabase', () => {
     expect(mocks.revalidatePath).toHaveBeenCalledWith('/quotes/new')
   })
 
+  it.each([false, true])('reuses the matching area for a quote after a catalog conflict (concurrent insert: %s)', async concurrent => {
+    const existing = { ...areaRow, name: 'Fascia (A+B)', active: concurrent, position: 7 }
+    const lookup = {
+      eq: vi.fn().mockReturnThis(), regexIMatch: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockResolvedValue({ data: existing, error: null }),
+    }
+    if (concurrent) lookup.maybeSingle.mockResolvedValueOnce({ data: null, error: null })
+    const conflict = createAreasInsertBuilder({ data: null, error: { code: '23505' } })
+    const table = { select: () => lookup, insert: vi.fn(() => conflict) }
+    mocks.createClient.mockResolvedValueOnce({ from: () => table })
+
+    const result = await createArea({ scope: 'exterior', name: concurrent ? existing.name : ' fascia (A+B) ' }, 'reuse')
+
+    expect(result).toEqual({ ok: true, data: expect.objectContaining({
+      id: existing.id, name: existing.name, active: existing.active, position: 7,
+    }) })
+    expect(lookup.eq).toHaveBeenCalledWith('scope', 'exterior')
+    expect(lookup.regexIMatch).toHaveBeenCalledWith('name', concurrent
+      ? '^[[:space:]]*Fascia \\(A\\+B\\)[[:space:]]*$' : '^[[:space:]]*fascia \\(A\\+B\\)[[:space:]]*$')
+    expect(table.insert).toHaveBeenCalledTimes(concurrent ? 1 : 0)
+    expect(mocks.revalidatePath).not.toHaveBeenCalled()
+  })
+
   it('updates an area through Supabase and revalidates consumers', async () => {
     const updatedRow = { ...areaRow, scope: 'interior', name: 'Feature Wall' }
     const builder = createAreasUpdateBuilder({ data: updatedRow, error: null })

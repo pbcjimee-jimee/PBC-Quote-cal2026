@@ -824,9 +824,9 @@ export function QuoteForm({
     setMaterials((current) => current.filter((item) => item.id !== id))
   }
 
-  async function createQuoteArea(scope: AreaScope, name: string, registerInForm = true): Promise<AreaCreateResult> {
+  async function createQuoteArea(scope: AreaScope, name: string): Promise<AreaCreateResult> {
     const result = await createArea({ scope, name })
-    if (result.ok && registerInForm) {
+    if (result.ok) {
       setQuoteAreas((current) => {
         const nextAreas = current.some((area) => area.id === result.data.id)
           ? current.map((area) => area.id === result.data.id ? result.data : area)
@@ -970,7 +970,7 @@ export function QuoteForm({
       const updatedAreas = [...quoteAreas, ...createdAiAreasRef.current.filter(created => !quoteAreas.some(area => area.id === created.id))]
       const plan = planAiDraftApplication({ draft, selection, mode, templates: quoteLineTemplates, current: { materials, options, aiLineMeta, jobberQuoteLines, areaFormulaSelections, areas: updatedAreas } })
       for (const area of plan.areasToCreate) {
-        const result = await createQuoteArea(area.scope, area.name, false)
+        const result = await createArea(area, 'reuse')
         if (!result.ok) throw new Error('Unable to create quote area')
         createdAiAreasRef.current.push(result.data)
         updatedAreas.push(result.data)
@@ -991,7 +991,7 @@ export function QuoteForm({
       const nextOptionTotals = calculateQuoteOptionTotals(next.options, settings)
       const allocated = reallocateAiLinePrices(next.jobberQuoteLines, metadata, nextTotals.areaBreakdown.finalTotal,
         getAiOptionSubtotals(next.options, nextOptionTotals))
-      setQuoteAreas(sortQuoteAreas(updatedAreas))
+      setQuoteAreas(sortQuoteAreas(updatedAreas.filter(area => area.active)))
       setMaterials(next.materials)
       setOptions(next.options)
       changeJobberQuoteLines(allocated.lines)

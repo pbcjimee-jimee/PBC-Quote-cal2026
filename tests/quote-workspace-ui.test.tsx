@@ -564,7 +564,9 @@ describe('quote workspace structure', () => {
     const originalFetch = globalThis.fetch
     vi.mocked(createArea).mockReset()
     globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true, data: { runId: '00000000-0000-4000-8000-000000000001', draft: aiDraft } }) })
-    vi.mocked(createArea).mockResolvedValueOnce({ ok: true, data: { id: 'ai-area-1', name: 'Bedroom', scope: 'interior', active: true, position: 0 } })
+    vi.mocked(createArea).mockImplementationOnce(async (_area, onDuplicate) => onDuplicate === 'reuse'
+      ? { ok: true, data: { id: 'ai-area-1', name: 'Bedroom', scope: 'interior', active: false, position: 0 } }
+      : { ok: false, error: 'This record already exists.' })
       .mockResolvedValueOnce(failArea ? { ok: false, error: 'Area unavailable' } : { ok: true, data: { id: 'ai-area-2', name: 'Hallway', scope: 'interior', active: true, position: 1 } })
     const mounted = await mountQuoteForm()
     try {
