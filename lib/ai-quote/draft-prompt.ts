@@ -1,6 +1,6 @@
-import type Anthropic from '@anthropic-ai/sdk'
 import { AI_QUOTE_LIMITS, AI_QUOTE_PROMPT_VERSIONS } from '@/lib/ai-quote/config'
 import type { ActiveKnowledge, DraftCatalog, QuoteExample } from '@/lib/ai-quote/data'
+import type { QuotePrompt } from '@/lib/ai-quote/openai'
 import { redactContactDetails } from '@/lib/ai-quote/pii'
 import type { AiPhotoFinding, DraftJobberContext } from '@/lib/ai-quote/types'
 
@@ -52,7 +52,7 @@ export function buildQuoteDraftPrompt(input: {
   jobberContext: DraftJobberContext | null
   memo: string
   photoFindings: AiPhotoFinding[]
-}): { system: Anthropic.TextBlockParam[]; messages: Anthropic.MessageParam[] } {
+}): QuotePrompt {
   const examples = input.examples.map(example => ({
     id: example.id,
     workType: redactContactDetails(example.workType),
@@ -89,14 +89,14 @@ export function buildQuoteDraftPrompt(input: {
   }
   return {
     system: [
-      { type: 'text', text: QUOTE_DRAFT_RULES },
-      { type: 'text', text: `Active style guide:\n${input.knowledge.styleGuide}\nActive pricing guide:\n${input.knowledge.pricingGuide}` },
-      { type: 'text', text: serializeCatalog(input.catalog), cache_control: { type: 'ephemeral' } },
+      QUOTE_DRAFT_RULES,
+      `Active style guide:\n${redactContactDetails(input.knowledge.styleGuide)}\nActive pricing guide:\n${redactContactDetails(input.knowledge.pricingGuide)}`,
+      serializeCatalog(input.catalog),
     ],
     messages: [{
       role: 'user',
       content: `Similar examples:\n${escapePromptText(JSON.stringify(examples))}\nJobber context:\n${escapePromptText(JSON.stringify(jobberContext))}\n<memo>${escapePromptText(redactContactDetails(input.memo))}</memo>`
-        + (input.photoFindings.length ? `\n<photo_findings>${escapePromptText(JSON.stringify(input.photoFindings))}</photo_findings>` : ''),
+        + (input.photoFindings.length ? `\n<photo_findings>${escapePromptText(redactContactDetails(JSON.stringify(input.photoFindings)))}</photo_findings>` : ''),
     }],
   }
 }

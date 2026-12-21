@@ -12,12 +12,12 @@ afterEach(() => vi.unstubAllEnvs())
 
 describe('AI quote availability', () => {
   it('disables AI in Vercel preview before checking authentication or the key', () => {
-    expect(getAiQuoteAvailability({ VERCEL_ENV: 'preview', ANTHROPIC_API_KEY: 'k' }, true))
+    expect(getAiQuoteAvailability({ VERCEL_ENV: 'preview', OPENAI_API_KEY: 'k' }, true))
       .toEqual({ enabled: false, reason: 'preview', message: AI_QUOTE_DISABLED_MESSAGES.preview })
   })
 
-  it.each([undefined, ''])('disables AI when the key is %s', key => {
-    expect(getAiQuoteAvailability({ VERCEL_ENV: 'production', ANTHROPIC_API_KEY: key }, false))
+  it.each([undefined, '', '   '])('requires the server OpenAI key even when a legacy key exists (%s)', key => {
+    expect(getAiQuoteAvailability({ VERCEL_ENV: 'production', OPENAI_API_KEY: key, ANTHROPIC_API_KEY: 'legacy' }, false))
       .toEqual({ enabled: false, reason: 'missing_key', message: AI_QUOTE_DISABLED_MESSAGES.missing_key })
   })
 
@@ -27,19 +27,19 @@ describe('AI quote availability', () => {
   })
 
   it.each(['production', 'development', undefined])('enables authenticated AI with a key in %s', environment => {
-    expect(getAiQuoteAvailability({ VERCEL_ENV: environment, ANTHROPIC_API_KEY: 'k' }, false))
+    expect(getAiQuoteAvailability({ VERCEL_ENV: environment, OPENAI_API_KEY: 'k' }, false))
       .toEqual({ enabled: true })
   })
 
   it('uses the current environment and existing no-auth detection by default', () => {
     vi.stubEnv('VERCEL_ENV', 'development')
-    vi.stubEnv('ANTHROPIC_API_KEY', 'k')
+    vi.stubEnv('OPENAI_API_KEY', 'k')
     vi.stubEnv('NEXT_PUBLIC_DEV_NO_AUTH', 'true')
     expect(getAiQuoteAvailability()).toMatchObject({ enabled: false, reason: 'dev_no_auth' })
   })
 
   it('pins the model id without a date suffix', () => {
-    expect(AI_QUOTE_MODELS).toEqual({ analysis: 'claude-opus-5-5', draft: 'claude-sonnet-5-5' })
+    expect(AI_QUOTE_MODELS).toEqual({ analysis: 'gpt-6.3-astra', draft: 'gpt-6.3-astra' })
   })
 
   it('uses the confirmed limits and prompt versions', () => {

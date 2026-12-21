@@ -106,12 +106,14 @@ git ls-remote origin main
 - **Preview artifact를 Production으로 promote하지 않는다.** 공개 Supabase URL/key가 빌드에 고정되므로 Production은 main + Production 환경변수로 새로 build해야 한다.
 - 이 제한 Preview는 live Jobber E2E 검증을 대체하지 않는다. 새 Jobber 동작 변경은 별도 테스트 계정/명시 승인 절차가 필요하다. 원격 DB migration 이력의 날짜 차이를 이유로 재적용/repair하지 않는다.
 
-## AI 견적 · OneDrive 환경 변수 (2026-10-31)
+## AI 견적 · OneDrive 환경 변수
 
 | 변수 | 환경 | 상태 |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | Production only, Sensitive | 2026-10-31 등록 완료. Preview 금지(빌드 거부) |
-| `MICROSOFT_TENANT_ID`, `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`, `MICROSOFT_REDIRECT_URI` | Production only, 서버 전용 | P2. 로컬 `.env.local` 입력 완료(2026-10-31, Entra 앱 "PBC Quote OneDrive Photos", 시크릿 2028-10-30 만료). Vercel은 미등록(사용자 승인 필요), Preview 금지(빌드 거부) |
+| `OPENAI_API_KEY` | 서버 전용, Vercel Production only, Sensitive | 로컬은 `.env.local`에 설정한다. 운영 전환 시 Production에 등록하고 새로 배포한다. Preview에 설정하면 빌드가 실패한다. |
+| `MICROSOFT_TENANT_ID`, `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`, `MICROSOFT_REDIRECT_URI` | Production only, 서버 전용 | Vercel Production 등록 확인. Preview 금지(빌드 거부). Entra 앱 "PBC Quote OneDrive Photos"의 시크릿 만료 예정일은 2028-10-30이다. |
+
+배포 전 OpenAI 프로젝트의 `gpt-6.3-astra` 접근 권한과 예산을 확인한다. 실제 키 값은 로그나 문서에 남기지 않는다. 이전 공급자의 키로는 AI 기능이 활성화되지 않는다. 운영 전환 및 이전 배포로의 복귀 가능성을 확인한 뒤에만 기존 키를 정리한다.
 
 **Entra 앱 등록(사용자 수행, P2-G2)**
 1. Microsoft Entra 관리 센터 > App registrations > New registration

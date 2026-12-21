@@ -1,17 +1,18 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, useTransition } from 'react'
 import { findSavedQuoteForJobberQuote } from '@/lib/actions/quotes'
 import { useRouter } from 'next/navigation'
-import { decimalFromInput } from '@/lib/quote-labour'
+import { parsePublicLineMoney, signedPublicDecimalFromInput } from '@/lib/public-line-money'
 import type { PricingSettings } from '@/lib/calculator'
 import type { QuoteRecord } from '@/lib/dev-data'
+import { getLegacyQuoteLabour } from '@/lib/quote-labour'
 import { createArea } from '@/lib/actions/areas'
 import { resolveQuoteProductPrices } from '@/lib/actions/products'
 import { Icons } from '@/components/ui/icons'
 import { CustomerPanel, type JobberRefreshPreview } from './customer-panel'
 import { AiDraftPanel, type AiDraftPanelProps } from './ai-draft-panel'
-import { planAiDraftApplication, reallocateAiLinePrices, restoreAiOptionLineLinks } from './ai-draft-apply'
+import { isMainTotalLine, planAiDraftApplication, reallocateAiLinePrices, restoreAiOptionLineLinks, type AiDraftApplyPlan } from './ai-draft-apply'
 import type { AiQuoteAvailability } from '@/lib/ai-quote/config'
 import type { DraftJobberContext } from '@/lib/ai-quote/types'
 import { MaterialsPanel, type MaterialReorderUpdater } from './materials-panel'
@@ -383,6 +384,9 @@ export function QuoteForm({
   const isAiSyncBlocked = hasAiReview && (requiresOwnerReview || !aiReviewConfirmed)
   const useMobileActions = useSyncExternalStore(subscribeToQuoteActionLayout, getQuoteMobileActionsSnapshot, () => false)
   const [aiLineMeta, setAiLineMeta] = useState<NonNullable<QuoteFormDraft['aiLineMeta']>>({})
+  const [aiAppliedRows, setAiAppliedRows] = useState<QuoteFormDraft['aiAppliedRows']>()
+  const [isApplyingAi, setIsApplyingAi] = useState(false)
+  const aiFormRevision = useRef(0)
   const [aiPriceNotice, setAiPriceNotice] = useState('')
   const [aiPriceNoticeSuccess, setAiPriceNoticeSuccess] = useState(false)
   const aiApplyRequestRef = useRef(false)
@@ -513,6 +517,7 @@ export function QuoteForm({
     baseQuoteVersion,
     aiDraftRunId,
     aiLineMeta,
+    aiAppliedRows,
     customerName,
     customerAddress,
     jobberLookupType,
@@ -538,6 +543,7 @@ export function QuoteForm({
     baseQuoteVersion,
     aiDraftRunId,
     aiLineMeta,
+    aiAppliedRows,
     areaFormulaSelections,
     customerAddress,
     customerName,
@@ -560,6 +566,9 @@ export function QuoteForm({
   ])
 
   const currentComparableDraft = useMemo(() => getComparableDraftValue(currentDraft), [currentDraft])
+  useLayoutEffect(() => {
+    aiFormRevision.current++
+  }, [currentComparableDraft, baseQuoteVersion, draftStorageKey, aiReviewConfirmed, quoteAreas])
   const [initialComparableDraft] = useState(currentComparableDraft)
   const isDirty = hasCheckedStoredDraft &&
     currentComparableDraft !== initialComparableDraft &&
@@ -602,15 +611,17 @@ export function QuoteForm({
     setDraftMessage(removedCount > 0 ? 'Local drafts cleared.' : 'No local drafts to clear.')
   }, [clearPersistedDraft, draftStorageKey])
 
+  const legacyLabour = useMemo(() => getLegacyQuoteLabour(initialQuote, materials), [initialQuote, materials])
   const totals = useMemo(() => {
     return calculateMainQuoteTotals({
       materials,
+      legacyLabour,
       selectedMin,
       selectedMax,
       areaFormulaSelections,
       settings,
     })
-  }, [areaFormulaSelections, materials, selectedMax, selectedMin, settings])
+  }, [areaFormulaSelections, legacyLabour, materials, selectedMax, selectedMin, settings])
 
   useEffect(() => {
     const storedDraft = readDraft()
@@ -690,6 +701,8 @@ export function QuoteForm({
     setAiReviewConfirmed(false)
     setAiDraftRunId(draft.aiDraftRunId ?? null)
     setAiLineMeta(draft.aiLineMeta ?? {})
+    setAiAppliedRows(draft.baseQuoteVersion === baseQuoteVersion && (!initialQuote || (initialQuote.jobberQuoteId ?? '') === draft.jobberQuoteId)
+      ? draft.aiAppliedRows : undefined)
     setCustomerName(draft.customerName)
     setCustomerAddress(draft.customerAddress)
     setJobberLookupType(draft.jobberLookupType)
@@ -763,9 +776,9 @@ export function QuoteForm({
     return buildJobberSyncPlan({ lines: jobberQuoteLines, deletedJobberLineItemIds, knownLineNames })
   }, [initialLineNames, jobberQuoteDraft, jobberQuoteLines, deletedJobberLineItemIds])
   const jobberSyncPreview = useMemo(() => calculateJobberSyncPreview({
-    pbcSubtotal: totals.areaBreakdown.finalSubtotal,
+    pbcSubtotal: totals.payable.subtotal,
     jobberQuoteLines,
-  }), [jobberQuoteLines, totals.areaBreakdown.finalSubtotal])
+  }), [jobberQuoteLines, totals.payable.subtotal])
 
   const optionPanelTotals = useMemo(() => Object.fromEntries(
     options.map((option) => {
@@ -803,7 +816,12 @@ export function QuoteForm({
     setMaterials((current) => [...current, item])
   }
 
+  function protectMaterial(id: string) {
+    setAiAppliedRows(rows => rows && { ...rows, materialIds: rows.materialIds.filter(materialId => materialId !== id) })
+  }
+
   function changeTimberRole(item: MaterialItem, role: TimberRole | 'restore') {
+    protectMaterial(item.id)
     const source = { ...item, logicalKey: item.logicalKey ?? crypto.randomUUID() }
     const comparison = paintComparison ?? { version: 1 as const, key: crypto.randomUUID(), alternatives: [] }
     const next = role === 'restore' ? restoreMaterialTimberRole(source, comparison) : setMaterialTimberRole(source, comparison, role)
@@ -817,10 +835,12 @@ export function QuoteForm({
   }
 
   function changeMaterial(item: MaterialItem, previousId = item.id) {
+    protectMaterial(previousId)
     setMaterials((current) => current.map((existing) => existing.id === previousId ? item : existing))
   }
 
   function removeMaterial(id: string) {
+    protectMaterial(id)
     setMaterials((current) => current.filter((item) => item.id !== id))
   }
 
@@ -889,15 +909,22 @@ export function QuoteForm({
     }
   }
 
+  function protectOption(id: string) {
+    setAiAppliedRows(rows => rows && { ...rows, optionLinks: rows.optionLinks.filter(link => link.optionId !== id) })
+  }
+
   function changeOption(option: QuoteOptionItem) {
+    protectOption(option.id)
     setOptions((current) => current.map((existing) => existing.id === option.id ? option : existing))
   }
 
   function reorderOptionMaterials(optionId: string, update: MaterialReorderUpdater) {
+    protectOption(optionId)
     setOptions((current) => applyOptionMaterialReorder(current, optionId, update))
   }
 
   function removeOption(id: string) {
+    protectOption(id)
     setOptions((current) => current.filter((option) => option.id !== id))
   }
 
@@ -927,8 +954,20 @@ export function QuoteForm({
     }))
   }
 
-  function changeJobberQuoteLines(update: JobberQuoteLinesChange) {
+  function changeJobberQuoteLines(update: JobberQuoteLinesChange, fromAi = false) {
     const nextLines = typeof update === 'function' ? update(jobberQuoteLines) : update
+    if (!fromAi && aiDraftRunId) {
+      const next = new Map(nextLines.map(line => [line.id, line]))
+      const edited = new Set(jobberQuoteLines.filter(line => JSON.stringify(line) !== JSON.stringify(next.get(line.id))).map(line => line.id))
+      setAiAppliedRows(rows => rows && {
+        ...rows, lineIds: rows.lineIds.filter(id => !edited.has(id)),
+        optionLinks: rows.optionLinks.filter(link => !edited.has(link.lineId)),
+      })
+      setAiLineMeta(meta => Object.fromEntries(Object.entries(meta).filter(([id, entry]) => {
+        const line = next.get(id)
+        return line && (!edited.has(id) || entry.optionId || entry.priceSource === 'allocated')
+      })))
+    }
     setDeletedJobberLineItemIds(current => getNextDeletedJobberLineItemIds(current, jobberQuoteLines, nextLines))
     setJobberQuoteLines(nextLines)
   }
@@ -943,7 +982,8 @@ export function QuoteForm({
     })),
   } : null
 
-  function describeAiAllocation(result: ReturnType<typeof reallocateAiLinePrices>['result']): string {
+  function describeAiAllocation({ lines, result }: ReturnType<typeof reallocateAiLinePrices>): string {
+    if (lines.find(isMainTotalLine)?.manualUnitPrice) return 'Manual Total kept. Check the Jobber sync preview for any difference.'
     if (result.status === 'allocated') return result.residual === '0.00' ? 'AI prices recalculated.' : `AI prices recalculated. Review the rounding difference of $${result.residual}.`
     if (result.reason === 'catalog_exceeds_total') return 'Catalog lines exceed the calculated total. Review the lines and prices.'
     if (result.reason === 'no_total') return 'Add materials and labour before recalculating AI prices.'
@@ -954,7 +994,8 @@ export function QuoteForm({
     const optionalLines = lines.filter(line => metadata[line.id]?.optionId !== undefined)
     return [
       optionalLines.length > 0 ? `${optionalLines.length} optional ${optionalLines.length === 1 ? 'item' : 'items'} priced separately in Options.` : '',
-      optionalLines.some(line => decimalFromInput(line.unitPrice).isZero()) ? 'Enter a price for optional items without a calculation.' : '',
+      optionalLines.some(line => line.manualUnitPrice) ? 'Manual option prices kept.' : '',
+      optionalLines.some(line => !line.manualUnitPrice && signedPublicDecimalFromInput(line.unitPrice).isZero()) ? 'Enter a price for optional items without a calculation.' : '',
     ].filter(Boolean).join(' ')
   }
 
@@ -963,60 +1004,120 @@ export function QuoteForm({
       .map(option => [option.id, totalsByOption[option.id].subtotal.toFixed(2)]))
   }
 
-  async function applyAiDraft({ runId, draft, selection, mode }: Parameters<AiDraftPanelProps['onApply']>[0]) {
-    if (aiApplyRequestRef.current) return
+  function planDraft(input: Parameters<AiDraftPanelProps['onApply']>[0], areas = quoteAreas) {
+    return planAiDraftApplication({
+      ...input, templates: quoteLineTemplates,
+      current: {
+        materials, options, aiLineMeta, aiAppliedRows, jobberQuoteLines, areaFormulaSelections, areas,
+        protectedMaterialKeys: new Set(paintComparison?.alternatives.map(entry => entry.targetLogicalKey)),
+      },
+    })
+  }
+
+  function confirmExistingPrices(lines: JobberQuoteLineItemDraft[]) {
+    const automatic = new Set([...(aiAppliedRows?.lineIds ?? []), ...(aiAppliedRows?.optionLinks.map(link => link.lineId) ?? [])])
+    const next = new Map(lines.map(line => [line.id, line]))
+    const changes = jobberQuoteLines.filter(line => {
+      const updated = next.get(line.id)
+      if (!updated || automatic.has(line.id) || updated.unitPrice === line.unitPrice) return false
+      const before = parsePublicLineMoney(line.unitPrice)
+      const after = parsePublicLineMoney(updated.unitPrice)
+      return !before.ok || !after.ok || !before.value.eq(after.value)
+    })
+    return !changes.length || window.confirm(`Recalculate existing prices for ${changes.map(line => line.name).join(', ')}? This will replace any manual prices on these lines.`)
+  }
+
+  function priceDraft(next: ReturnType<AiDraftApplyPlan['build']>) {
+    if (!next.totalLineId) return null
+    let metadata: NonNullable<QuoteFormDraft['aiLineMeta']> = Object.fromEntries(
+      Object.entries(aiLineMeta).filter(([id, entry]) => entry.priceSource !== 'allocated' && next.jobberQuoteLines.some(line => line.id === id)),
+    )
+    next.appliedLineIds.forEach(id => {
+      metadata[id] = { priceSource: 'none', priceWeight: 0, catalogUnitPrice: null }
+    })
+    next.optionLineLinks.forEach(({ lineId, optionId }) => {
+      metadata[lineId] = { priceSource: 'none', priceWeight: 0, catalogUnitPrice: null, optionId }
+    })
+    metadata[next.totalLineId] = { priceSource: 'allocated', priceWeight: 100, catalogUnitPrice: null }
+    metadata = restoreAiOptionLineLinks(next.jobberQuoteLines, next.options, metadata)
+    const nextTotals = calculateMainQuoteTotals({
+      materials: next.materials, legacyLabour: getLegacyQuoteLabour(initialQuote, next.materials),
+      selectedMin, selectedMax, areaFormulaSelections: next.areaFormulaSelections, settings,
+    })
+    const nextOptionTotals = calculateQuoteOptionTotals(next.options, settings)
+    const allocated = reallocateAiLinePrices(next.jobberQuoteLines, metadata, nextTotals.payable.finalTotal,
+      getAiOptionSubtotals(next.options, nextOptionTotals))
+    return { metadata, allocated }
+  }
+
+  const applyAiDraft: AiDraftPanelProps['onApply'] = async input => {
+    if (aiApplyRequestRef.current || saveRequestRef.current || copyMaterialsRequestRef.current || isFetchingJobberQuote) return 'stale'
+    const { runId, signal } = input
+    const revision = aiFormRevision.current
+    const stale = () => signal?.aborted || revision !== aiFormRevision.current
+    const updatedAreas = [...quoteAreas, ...createdAiAreasRef.current.filter(created => !quoteAreas.some(area => area.id === created.id))]
+    const plan = planDraft(input, updatedAreas)
+    if (!plan.review.hasChanges || stale()) return 'stale'
     aiApplyRequestRef.current = true
+    setIsApplyingAi(true)
     try {
-      const updatedAreas = [...quoteAreas, ...createdAiAreasRef.current.filter(created => !quoteAreas.some(area => area.id === created.id))]
-      const plan = planAiDraftApplication({ draft, selection, mode, templates: quoteLineTemplates, current: { materials, options, aiLineMeta, jobberQuoteLines, areaFormulaSelections, areas: updatedAreas } })
+      const previewNeeded = plan.areasToCreate.length > 0 && jobberQuoteLines.length > 0
+      if (previewNeeded) {
+        const preview = priceDraft(plan.build(updatedAreas, true))
+        if (preview && !confirmExistingPrices(preview.allocated.lines)) return 'cancelled'
+      }
       for (const area of plan.areasToCreate) {
         const result = await createArea(area, 'reuse')
+        if (result.ok) createdAiAreasRef.current.push(result.data)
+        if (stale()) return 'stale'
         if (!result.ok) throw new Error('Unable to create quote area')
-        createdAiAreasRef.current.push(result.data)
         updatedAreas.push(result.data)
       }
       const next = plan.build(updatedAreas)
-      let metadata: NonNullable<QuoteFormDraft['aiLineMeta']> = Object.fromEntries(
-        Object.entries(aiLineMeta).filter(([id]) => next.jobberQuoteLines.some(line => line.id === id)),
-      )
-      next.appliedLineIds.forEach(id => {
-        metadata[id] = { priceSource: 'none', priceWeight: 0, catalogUnitPrice: null }
-      })
-      next.optionLineLinks.forEach(({ lineId, optionId }) => {
-        metadata[lineId] = { priceSource: 'none', priceWeight: 0, catalogUnitPrice: null, optionId }
-      })
-      metadata[next.totalLineId] = { priceSource: 'allocated', priceWeight: 100, catalogUnitPrice: null }
-      metadata = restoreAiOptionLineLinks(next.jobberQuoteLines, next.options, metadata)
-      const nextTotals = calculateMainQuoteTotals({ materials: next.materials, selectedMin, selectedMax, areaFormulaSelections: next.areaFormulaSelections, settings })
-      const nextOptionTotals = calculateQuoteOptionTotals(next.options, settings)
-      const allocated = reallocateAiLinePrices(next.jobberQuoteLines, metadata, nextTotals.areaBreakdown.finalTotal,
-        getAiOptionSubtotals(next.options, nextOptionTotals))
+      const prices = priceDraft(next)
+      if (!prices) {
+        setAreaFormulaSelections(next.areaFormulaSelections)
+        setAiDraftRunId(runId)
+        setAiReviewConfirmed(false)
+        setAiPriceNotice('Formula picks applied. Review the prices before saving.')
+        setAiPriceNoticeSuccess(false)
+        return
+      }
+      const { metadata, allocated } = prices
+      if (!previewNeeded && !confirmExistingPrices(allocated.lines)) return 'cancelled'
+      if (stale()) return 'stale'
       setQuoteAreas(sortQuoteAreas(updatedAreas.filter(area => area.active)))
       setMaterials(next.materials)
       setOptions(next.options)
-      changeJobberQuoteLines(allocated.lines)
+      changeJobberQuoteLines(allocated.lines, true)
+      setAiAppliedRows(next.aiAppliedRows)
       setAreaFormulaSelections(next.areaFormulaSelections)
       setAiLineMeta(metadata)
       setAiDraftRunId(runId)
       setAiReviewConfirmed(false)
       setAiPriceNotice([
-        describeAiAllocation(allocated.result),
+        describeAiAllocation(allocated),
         describeAiOptions(allocated.lines, metadata),
-        next.removedDuplicateCount > 0 ? `Removed ${next.removedDuplicateCount} duplicate ${next.removedDuplicateCount === 1 ? 'line' : 'lines'}.` : '',
+        next.removedDuplicateCount > 0 ? `Skipped ${next.removedDuplicateCount} duplicate ${next.removedDuplicateCount === 1 ? 'line' : 'lines'}.` : '',
         next.basicTemplateApplied ? '' : 'Basic template not found.',
       ].filter(Boolean).join(' '))
       setAiPriceNoticeSuccess(allocated.result.status === 'allocated' && allocated.result.residual === '0.00')
       createdAiAreasRef.current = []
     } finally {
       aiApplyRequestRef.current = false
+      setIsApplyingAi(false)
     }
   }
 
   function recalculateAiPrices() {
-    const allocated = reallocateAiLinePrices(jobberQuoteLines, aiLineMeta, totals.areaBreakdown.finalTotal,
+    const mainTotal = jobberQuoteLines.find(line => aiLineMeta[line.id]?.priceSource === 'allocated' && isMainTotalLine(line))
+    const metadata = Object.fromEntries(Object.entries(aiLineMeta).filter(([id, entry]) => entry.priceSource !== 'allocated' || id === mainTotal?.id))
+    const allocated = reallocateAiLinePrices(jobberQuoteLines, metadata, totals.payable.finalTotal,
       getAiOptionSubtotals(options, optionTotals))
-    changeJobberQuoteLines(allocated.lines)
-    setAiPriceNotice([describeAiAllocation(allocated.result), describeAiOptions(allocated.lines, aiLineMeta)].filter(Boolean).join(' '))
+    if (!confirmExistingPrices(allocated.lines)) return
+    changeJobberQuoteLines(allocated.lines, true)
+    setAiReviewConfirmed(false)
+    setAiPriceNotice([describeAiAllocation(allocated), describeAiOptions(allocated.lines, metadata)].filter(Boolean).join(' '))
     setAiPriceNoticeSuccess(allocated.result.status === 'allocated' && allocated.result.residual === '0.00')
   }
 
@@ -1035,7 +1136,17 @@ export function QuoteForm({
     const fetchedLines = mapJobberDraftLineItemsToState(draft.productsAndServices)
     const sameQuote = draft.jobberQuoteId === jobberQuoteId
     const refreshedLines = mergePaintComparisonLinesAfterFetch(sameQuote ? jobberQuoteLines : jobberQuoteLines.map(line => line.paintComparisonKey ? { ...line, jobberLineItemId: undefined, optional: true, recommended: false, selected: false, optionalWritePolicy: 'set_true', recommendedWritePolicy: 'set_false' } : line), fetchedLines, sameQuote ? deletedJobberLineItemIds : [])
-    if (!sameQuote) setDeletedJobberLineItemIds([])
+    if (!sameQuote) {
+      setAiPriceNotice(aiApplyRequestRef.current || aiDraftRunId ? 'Quote changed. Review the items and prices again before applying.' : '')
+      setAiPriceNoticeSuccess(false)
+      setDeletedJobberLineItemIds([])
+      setAiAppliedRows(undefined)
+      setAiLineMeta({})
+      setAiReviewConfirmed(false)
+    } else {
+      setAiAppliedRows(rows => rows && { ...rows, lineIds: [], optionLinks: [] })
+      setAiLineMeta(meta => Object.fromEntries(Object.entries(meta).filter(([id]) => refreshedLines.some(line => line.id === id))))
+    }
     setJobberQuoteLines(refreshedLines)
   }
 
@@ -1109,6 +1220,7 @@ export function QuoteForm({
   }
 
   function saveQuote(action: QuoteSaveAction = 'local', replaceExistingQuoteId?: string, syncConfirmed = false) {
+    if (aiApplyRequestRef.current) return
     if (action === 'sync' && !canSyncJobberQuote) return
     if (action === 'sync' && isAiSyncBlocked) return
     if (copyMaterialsRequestRef.current || saveRequestRef.current) return
@@ -1123,7 +1235,7 @@ export function QuoteForm({
       jobberQuoteDraft, jobberSnapshotRefreshedAt: jobberRefreshMetadata?.refreshedAt ?? null,
       jobberSnapshotChangeStatus: jobberRefreshMetadata?.status, jobberSnapshotChangeSummary: jobberRefreshMetadata?.summary,
       deletedJobberLineItemIds, jobberQuoteLines, workType, selectedMin, selectedMax,
-      areaFormulaSelections, materials, options, memos, paintComparison,
+      areaFormulaSelections, materials, legacyLabour, options, memos, paintComparison,
     }
     const issues = getQuoteFormIssues(input)
     setFormIssues(issues)
@@ -1183,7 +1295,7 @@ export function QuoteForm({
     ? 'Saving & syncing...'
     : 'Save & Sync to Jobber'
   const mobileSaveLabel = isPending && pendingSaveAction === 'local' ? 'Saving...' : 'Save'
-  const isSaveBlocked = isPending || isCopyingMaterials
+  const isSaveBlocked = isPending || isCopyingMaterials || isApplyingAi
   const aiReviewControl = requiresOwnerReview ? (
     <p role="status" className="pbc-bodytext basis-full max-w-64">
       AI draft waiting for owner review. Save is available; Jobber sync is locked.
@@ -1315,7 +1427,8 @@ export function QuoteForm({
             hasActiveKnowledge={hasActiveAiKnowledge}
             jobberContext={aiJobberContext}
             photoLookup={jobberQuoteDraft ? { quoteNumber: jobberQuoteDraft.quoteNumber, address: customerAddress } : null}
-            hasExistingPublicLines={jobberQuoteLines.length > 0}
+            key={jobberQuoteId}
+            onReview={input => planDraft(input).review}
             appliedRunId={aiDraftRunId}
             onApply={applyAiDraft}
             onReallocate={recalculateAiPrices}
@@ -1387,7 +1500,10 @@ export function QuoteForm({
             onCopyMaterials={copyMaterialsToOption}
             onAddOption={addOption}
             onChangeOption={changeOption}
-            onUpdateOption={(id, update) => setOptions((current) => current.map((option) => option.id === id ? update(option) : option))}
+            onUpdateOption={(id, update) => {
+              protectOption(id)
+              setOptions((current) => current.map((option) => option.id === id ? update(option) : option))
+            }}
             onReorderOptionMaterials={reorderOptionMaterials}
             onRemoveOption={removeOption}
             onCreateArea={createQuoteArea}
@@ -1397,8 +1513,9 @@ export function QuoteForm({
         <aside className="pbc-calcstack pbc-quote-workspace-section" data-workspace-section="review" data-active="true" tabIndex={-1} aria-label="Review">
           {saveError ? <div role="alert" tabIndex={-1} data-error-key="review:form:summary" className="pbc-alert pbc-alert--danger">{saveError}</div> : null}
           <FinalSummary
+            payable={totals.payable}
             labourTotal={totals.subtotalLabour}
-            materialTotal={totals.materialMarket}
+            materialTotal={totals.payableMaterial}
             areaBreakdown={totals.areaBreakdown}
             jobberFinancialSummary={jobberQuoteDraft && !jobberQuoteDraft.jobExpensesError ? jobberQuoteDraft.financialSummary : null}
           />
@@ -1441,8 +1558,8 @@ export function QuoteForm({
         {useMobileActions ? aiReviewControl : null}
         <button type="button" className="pbc-totalbar-review" aria-label="Review totals" onClick={() => changeWorkspaceSection('review')}>
           <span>Final subtotal</span>
-          <b className="mono">${totals.areaBreakdown.finalSubtotal.toFixed(2)}</b>
-          <span>Inc GST ${totals.areaBreakdown.finalTotal.toFixed(2)}</span>
+          <b className="mono">${totals.payable.subtotal.toFixed(2)}</b>
+          <span>Inc GST ${totals.payable.finalTotal.toFixed(2)}</span>
         </button>
         <button type="button" onClick={() => saveQuote('local')} disabled={isSaveBlocked} className="pbc-btn pbc-btn--primary pbc-btn--sm">
           {Icons.check({ size: 14 })} {mobileSaveLabel}
@@ -1454,6 +1571,8 @@ export function QuoteForm({
       {syncConfirmationTrigger ? <JobberSyncConfirmDialog
         plan={jobberSyncPlan}
         preview={jobberSyncPreview}
+        basis={totals.payable.basis}
+        unassigned={totals.areaBreakdown.unassigned}
         isEditMode={Boolean(initialQuote)}
         returnFocusTo={syncConfirmationTrigger}
         onCancel={() => setSyncConfirmationTrigger(null)}

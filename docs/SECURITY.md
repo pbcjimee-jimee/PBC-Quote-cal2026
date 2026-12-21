@@ -95,25 +95,25 @@
 
 ## AI 견적 자동화 (운영 DB 적용 2026-10-31, 배포 전)
 
-- **S1 — 키 보호:** `ANTHROPIC_API_KEY`의 실제 값은 `server-only` Anthropic 모듈에서 읽고 클라이언트 번들·응답·로그에 포함하지 않는다. 빌드 후 `.next/static`에서 키 식별 문자열이 없는지 검사한다.
+- **S1 — 키 보호:** `OPENAI_API_KEY`는 서버에서만 사용하고 클라이언트 번들·응답·로그에 포함하지 않는다. OpenAI SDK는 공식 API 주소로 고정하고 리디렉션과 SDK 로그를 차단한다. 빌드 후 `.next/static`에서 키 식별 문자열이 없는지 검사한다.
 - **S2 — 요청 인가:** 모든 AI·OneDrive 라우트와 Server Action은 `requireAiQuoteUser()`(활성 admin + `jimee@paintbuddyco.com.au`)와 same-origin 요청을 확인한다. 다른 계정에는 AI 화면을 숨긴다.
-- **S3 — 환경 격리:** Preview와 인증 없는 개발 모드에서는 AI 호출을 차단한다. Preview에 Anthropic 키를 주입하면 환경 검증이 실패한다.
+- **S3 — 환경 격리:** Preview와 인증 없는 개발 모드에서는 AI 호출을 차단한다. Preview에 OpenAI 키 또는 이전 공급자의 키를 주입하면 환경 검증이 실패한다.
 - **S4 — 호출 한도:** 사용자별 최근 24시간의 실행 종류를 분리해 초안 20회, 가이드 분석 3회, 비교 메모 20회, 비교 초안 20회를 제한한다.
 - **S5 — 입력·출력 경계:** 메모·과거 견적·Jobber 텍스트는 신뢰하지 않는 자료로 감싸며, 구조화 출력과 Zod 재검증·활성 카탈로그 ID 대조를 거친다. 비교 메모 입력 타입은 수치·제품·공식 필드를 받지 않고 허용 필드만 직렬화한다.
 - **S6 — 개인정보:** 고객 식별 컬럼을 AI 자료로 조회하지 않으며 메모·공개 문구의 이메일·전화번호를 마스킹한다. 비교 목록에는 Jobber 견적 번호와 작업 유형만 표시한다. 비교 메모의 금액·일수/리터·제품 이름 누출은 텍스트 경고로 표시하고 관리자가 수정할 수 있다.
 - **S7 — 저장·동기화:** AI와 비교 라우트는 `quotes`, `quote_items`, `jobber_quote_lines`를 직접 생성·수정하지 않는다. 초안은 폼에서 검토·적용하고 일반 저장 흐름을 사용하며, AI 견적의 Jobber Sync는 서버 검토 게이트를 통과해야 한다.
 - **S8 — DB 권한:** `ai_quote_*`·`microsoft_tokens` 테이블과 가이드 승인 RPC는 `app_auth.is_ai_quote_user()`(소유자 계정 전용) RLS와 actor 보호를 사용한다. 실행·가이드의 DELETE는 허용하지 않으며, 관리자의 샘플 제거를 위한 `ai_quote_eval_cases` DELETE만 예외다. 샘플 제거는 기준 견적을 삭제하지 않는다.
 - **S9 — 오류·로그:** 오류는 `safeErrorMessage`로 반환한다. 프롬프트·메모·고객 자료·내부 가격을 로그에 기록하지 않는다. 실행에는 마스킹된 메모·검증된 출력과 사용량·오류 코드만 기록한다.
-- **S10 — 지출 통제:** Anthropic Console 월 한도와 별도로 앱 월 예산(기본 $30, `ai_quote_settings`)을 모든 AI 호출 전에 검사한다. 사진 분석 1회에 이어지는 첫 초안만 예산 도달 후에도 허용한다.
+- **S10 — 지출 통제:** OpenAI 프로젝트 예산과 별도로 앱 월 예산(기본 $30, `ai_quote_settings`)을 모든 AI 호출 전에 검사한다. 사진 분석 1회에 이어지는 첫 초안만 예산 도달 후에도 허용한다.
 - **S11 — OneDrive:** 위임 권한은 `Files.Read`·`User.Read`·`offline_access`(읽기 전용)뿐이다. PKCE + state 쿠키를 쓰고, 콜백에서 Microsoft 계정 메일이 소유자 계정일 때만 토큰을 저장한다. 토큰은 `JOBBER_TOKEN_ENCRYPTION_KEY` 기반으로 암호화한다. `MICROSOFT_*`는 서버 전용이며 Preview에 있으면 빌드를 거부한다.
-- **S12 — 사진 개인정보:** 사진은 썸네일로 메모리에서만 쓰고 저장하지 않는다. JPEG EXIF(APP1)는 제거한다. Claude에는 `photo NN` 번호만 보내고 폴더·파일 이름과 주소는 보내지 않는다. 실행 기록에는 findings·사진 수·Graph 항목 ID만 남긴다.
+- **S12 — 사진 개인정보:** 앱은 썸네일을 메모리에서만 쓰고 JPEG EXIF(APP1)를 제거한다. OpenAI에는 썸네일과 `photo NN` 번호를 보내고 폴더·파일 이름과 주소는 보내지 않는다. 실행 기록에는 findings·사진 수·Graph 항목 ID만 남긴다. Responses API는 `store: false`로 호출하며 메모·사진 앞의 지시문에만 30분 캐시 경계를 설정한다. 별도 데이터 보존 조건은 [OpenAI 프로젝트 정책](https://developers.openai.com/api/docs/guides/your-data)에서 확인한다.
 - **S13 — AI 검토 잠금(2026-10-31):** AI 초안이 들어간 견적은 소유자가 검토를 확인하기 전까지 Jobber로 보낼 수 없다. 저장 후 동기화, 동기화 재시도, 다른 admin의 복제 모두 막는다. 다른 계정은 `public.quote_has_pending_ai_review()`(예/아니오만 반환, SECURITY DEFINER)로 대기 여부만 알 수 있다. AI 기록 연결이 실패하면 화면이 실행 ID를 유지하고 다시 저장하게 한다.
 - **남은 위험(수용):**
   - DB 동기화 요청 RPC 자체는 AI 검토를 강제하지 않는다. 앱 서버를 거치지 않고 API를 직접 호출하는 admin은 막지 못한다. admin은 신뢰하는 직원이고 Jobber에도 직접 접근할 수 있어 업무 안전장치 수준으로 둔다.
-  - 동시 요청 경합으로 하루 한도나 사진 분석 1회 예산 예외가 한 번 더 쓰일 수 있다. 사용자 1명, 건당 약 $0.2 수준이다.
+  - 동시 요청 경합으로 하루 한도나 사진 분석 1회 예산 예외가 한 번 더 쓰일 수 있다. 건당 비용은 모델과 사용량에 따라 달라진다.
   - 메모 등 자유 입력에 적힌 주소는 자동으로 걸러지지 않는다. 화면 안내로 입력하지 않게 한다.
 
-키·월 한도·실제 Claude 호출과 운영 DB/RLS 검증은 로컬 구현이나 모의 테스트 통과와 구분한다. 기준: `docs/superpowers/specs/2026-10-30-ai-quote-automation-design.md` §10·§12.
+키·월 한도·실제 OpenAI 호출과 운영 DB/RLS 검증은 로컬 구현이나 모의 테스트 통과와 구분한다. 기존 설계는 `docs/superpowers/specs/2026-10-30-ai-quote-automation-design.md` §10·§12를 참고한다.
 
 ## RLS (Row-Level Security)
 

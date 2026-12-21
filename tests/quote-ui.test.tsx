@@ -1220,9 +1220,18 @@ describe('quote form pricing UI', () => {
       pbcSubtotal, jobberQuoteLines: [{ kind: 'line_item', quantity: '1', unitPrice: jobberTotal }],
     })
     expect(preview.pbcSubtotal.toString()).toBe(pbcSubtotal)
-    expect(preview.jobberPublicLineTotal.toString()).toBe(jobberTotal)
+    expect(preview.jobberPublicLineTotal.eq(new Decimal(jobberTotal).toDecimalPlaces(2))).toBe(true)
     expect(preview.difference.toString()).toBe(new Decimal(difference).toString())
     if (difference === '0.00') expect(preview.difference.isNegative()).toBe(false)
+  })
+
+  it('rounds each public line as saved before adding up the Sync preview', () => {
+    const line = { kind: 'line_item' as const, quantity: '0.5', unitPrice: '1.01' }
+    const preview = calculateJobberSyncPreview({ pbcSubtotal: 100, jobberQuoteLines: [
+      line, line, { ...line, quantity: '1', unitPrice: '98.99' },
+    ] })
+    expect(preview.jobberPublicLineTotal.toFixed(2)).toBe('100.01')
+    expect(preview.difference.toFixed(2)).toBe('-0.01')
   })
 
   it('calculates the Jobber sync preview from public lines with Decimal precision', () => {
@@ -2038,6 +2047,15 @@ describe('quote form pricing UI', () => {
     expect(markup).not.toContain('$999.99')
   })
 
+  it('balances displayed GST after rounding the subtotal and total to cents', () => {
+    const markup = renderToStaticMarkup(createElement(FinalSummary, {
+      labourTotal: new Decimal(0), materialTotal: new Decimal(100), areaBreakdown: createAreaBreakdown(new Decimal(0)),
+      payable: { basis: 'overall', subtotal: new Decimal('757.142857'), finalTotal: new Decimal('832.857143') },
+      jobberFinancialSummary: null,
+    }))
+    for (const amount of ['$757.14', '$75.72', '$832.86']) expect(markup).toContain(amount)
+  })
+
   it('warns when material rows are not assigned to interior or exterior subtotals', () => {
     const markup = renderToStaticMarkup(
       createElement(FinalSummary, {
@@ -2048,7 +2066,7 @@ describe('quote form pricing UI', () => {
       })
     )
 
-    expect(markup).toContain('2 material rows need')
+    expect(markup).toContain('2 unassigned materials')
     expect(markup).toContain('Interior, Exterior, or Roof area')
   })
 
@@ -3235,13 +3253,28 @@ describe('quote form pricing UI', () => {
     expect(formulaIndex).toBeLessThan(calculationIndex)
   })
 
+  it.each([true, false])('shows the original daily crew for fractional labour, legacy: %s', legacy => {
+    const markup = renderToStaticMarkup(createElement(QuoteDetailView, {
+      quote: {
+        ...quoteRecord, workingDays: '0.25', labourPerDay: '0.38', legacyDailyCrew: legacy ? '1.51' : undefined,
+        items: legacy ? [] : [{
+          id: 'work', quoteId: quoteRecord.id, productId: null, productNameSnapshot: 'Work',
+          marketPriceSnapshot: '0', actualPriceSnapshot: '0', quantity: '1', workingDays: '0.25', labourPerDay: '1.51',
+          areaId: null, areaNameSnapshot: null, areaScopeSnapshot: null, isCustom: true, position: 0,
+        }],
+      },
+    }))
+    const summary = markup.slice(markup.indexOf('Labour per day'), markup.indexOf('Total man-days'))
+    expect(summary).toContain('1.51')
+  })
+
   it('shows detail summary labour and material totals with corrected labour labels', () => {
     const markup = renderToStaticMarkup(
       createElement(QuoteDetailView, {
         quote: {
           ...quoteRecord,
           workingDays: '5.00',
-          labourPerDay: '2.50',
+          labourPerDay: '12.50',
           items: [
             {
               id: 'item-summary',
@@ -3272,6 +3305,7 @@ describe('quote form pricing UI', () => {
     expect(summaryMarkup).toContain('2.50')
     expect(summaryMarkup).toContain('Total man-days')
     expect(summaryMarkup).toContain('12.50')
+    expect(summaryMarkup).not.toContain('62.50')
     expect(summaryMarkup).toContain('Final subtotal ex GST')
     expect(summaryMarkup).toContain('Material total')
     expect(summaryMarkup).toContain('$100.00')
@@ -3944,7 +3978,7 @@ describe('quote form pricing UI', () => {
     expect(detailMarkup).toContain('Mia Kang')
   })
 
-  it('uses saved subtotal, not GST-inclusive final total, as the visible quote amount', () => {
+  it('shows subtotal on the card and separates the saved GST and total on detail without rows', () => {
     const quoteWithGstIncludedTotal = {
       ...quoteRecord,
       subtotal: '1455.74',
@@ -3957,8 +3991,8 @@ describe('quote form pricing UI', () => {
     expect(cardMarkup).toContain('$1455.74')
     expect(cardMarkup).not.toContain('$1601.31')
     expect(detailMarkup).toContain('$1455.74')
-    expect(detailMarkup).not.toContain('$1601.31')
-    expect(detailMarkup).toContain('Total (Inc GST)')
+    expect(detailMarkup).toContain('GST 10%</span><b class="mono">$145.57')
+    expect(detailMarkup).toContain('Total (Inc GST)</span><b class="mono">$1601.31')
   })
 
   it('uses the final subtotal summary as the only detail total hero', () => {
@@ -4046,6 +4080,18 @@ describe('quote form pricing UI', () => {
     expect(markup).not.toContain('Exterior selected subtotal')
   })
 
+  it('displays stored amounts including GST on detail when no scope was assigned', () => {
+    const quote: QuoteRecord = { ...quoteRecord, subtotal: '600.00', finalTotal: '660.00',
+      items: [{ id: 'unassigned', quoteId: quoteRecord.id, productId: null, productNameSnapshot: 'Paint',
+        marketPriceSnapshot: '100', actualPriceSnapshot: '100', quantity: '1', workingDays: '1', labourPerDay: '1',
+        areaId: null, areaNameSnapshot: null, areaScopeSnapshot: null, isCustom: true, position: 0 }] }
+    const markup = renderToStaticMarkup(createElement(QuoteDetailView, { quote }))
+    expect(markup).toContain('$600.00')
+    expect(markup).toContain('$60.00')
+    expect(markup).toContain('$660.00')
+    expect(markup).toContain('overall formula')
+  })
+
   it('uses grouped area subtotal as the detail final subtotal when unassigned rows exist', () => {
     const quoteWithUnassignedRows = {
       ...quoteRecord,
@@ -4093,6 +4139,9 @@ describe('quote form pricing UI', () => {
 
     expect(markup).toContain('Final subtotal ex GST')
     expect(markup).toContain('$510.00')
+    expect(markup).toContain('Labour total</span><span class="mono">$500.00')
+    expect(markup).toContain('Material total</span><span class="mono">$10.00')
+    expect(markup).toContain('RRP $400.00')
     expect(markup).not.toContain('$999.99')
     expect(markup).not.toContain('$1099.99')
   })

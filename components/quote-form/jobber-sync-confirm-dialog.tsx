@@ -3,8 +3,9 @@
 import { useEffect, useId, useRef } from 'react'
 import type { calculateJobberSyncPreview } from './quote-save-payload'
 import type { JobberSyncPlan } from './jobber-sync-plan'
+import { ScopeNotice, type ScopeNoticeProps } from './final-summary'
 
-interface JobberSyncConfirmDialogProps {
+interface JobberSyncConfirmDialogProps extends ScopeNoticeProps {
   plan: JobberSyncPlan
   preview: ReturnType<typeof calculateJobberSyncPreview>
   isEditMode: boolean
@@ -13,7 +14,7 @@ interface JobberSyncConfirmDialogProps {
   onConfirm: () => void
 }
 
-export function JobberSyncConfirmDialog({ plan, preview, isEditMode, returnFocusTo, onCancel, onConfirm }: JobberSyncConfirmDialogProps) {
+export function JobberSyncConfirmDialog({ plan, preview, basis, unassigned, isEditMode, returnFocusTo, onCancel, onConfirm }: JobberSyncConfirmDialogProps) {
   const id = useId()
   const cancelRef = useRef<HTMLButtonElement>(null)
   const confirmRef = useRef<HTMLButtonElement>(null)
@@ -60,6 +61,7 @@ export function JobberSyncConfirmDialog({ plan, preview, isEditMode, returnFocus
             </ul>
             <p>Deleted lines cannot be restored from this app.</p>
           </> : null}
+          <ScopeNotice basis={basis} unassigned={unassigned} />
           <div className="pbc-summary__rows">
             <div className="pbc-srow flex-wrap gap-x-3"><span>PBC subtotal ex GST</span><span className="mono">${preview.pbcSubtotal.toFixed(2)}</span></div>
             <div className="pbc-srow flex-wrap gap-x-3"><span>Jobber public line total</span><span className="mono">${preview.jobberPublicLineTotal.toFixed(2)}</span></div>

@@ -10,6 +10,57 @@ vi.mock('next/cache', () => ({
 vi.mock('server-only', () => ({}))
 
 describe('quote actions', () => {
+  it('keeps the manual price marker and verbatim description on dev save and duplicate', async () => {
+    const description = '    Retain this line\n  and this.\n'
+    const jobberQuoteLines = [{ name: 'Total', kind: 'line_item', quantity: 1, unitPrice: 0, manualUnitPrice: true, description }]
+    const created = await createQuote({ workingDays: 0, labourPerDay: 0, materialMarket: 0, materialActual: 0, selectedMin: 1, selectedMax: 1, items: [], jobberQuoteLines })
+    if (!created.ok) throw new Error(created.error)
+    const duplicate = await duplicateQuote(created.data.id)
+    if (!duplicate.ok) throw new Error(duplicate.error)
+    for (const id of [created.data.id, duplicate.data.id]) {
+      expect(await getQuote(id)).toMatchObject({ data: { jobberQuoteLines: [{ description, unitPrice: '0.00', manualUnitPrice: true }] } })
+    }
+  })
+
+  it('duplicates legacy quote labour without multiplying or rounding the crew twice', async () => {
+    const created = await createQuote({ workingDays: 3.25, labourPerDay: 1.5, materialMarket: 0, materialActual: 0, selectedMin: 1, selectedMax: 1, items: [] })
+    if (!created.ok) throw new Error(created.error)
+    const duplicate = await duplicateQuote(created.data.id)
+    if (!duplicate.ok) throw new Error(duplicate.error)
+    expect(await getQuote(duplicate.data.id)).toMatchObject({ data: {
+      workingDays: '3.25', labourPerDay: '4.88', subtotal: '2437.50', finalTotal: '2681.25',
+    } })
+  })
+
+  it('rounds each public line before summing the stored revision amount', async () => {
+    const jobberQuoteLines = ['Paint', 'Trim'].map(name => ({ name, kind: 'line_item', quantity: 0.5, unitPrice: 1.01 }))
+    const created = await createQuote({ workingDays: 0, labourPerDay: 0, materialMarket: 0, materialActual: 0, selectedMin: 1, selectedMax: 1, items: [], jobberQuoteLines })
+    if (!created.ok) throw new Error(created.error)
+    expect(await getQuote(created.data.id)).toMatchObject({ data: {
+      jobberQuoteLines: [{ totalPrice: '0.51' }, { totalPrice: '0.51' }],
+      priceRevisions: [{ newJobberLinesTotal: '1.02' }],
+    } })
+  })
+
+  it('prices fractional unassigned quantities using the cent-rounded material sum before GST', async () => {
+    const item = { productNameSnapshot: 'Paint', quantity: 0.5, marketPriceSnapshot: 10.09, actualPriceSnapshot: 10.09, isCustom: true, position: 0 }
+    const created = await createQuote({ workingDays: 0, labourPerDay: 0, materialMarket: 5.045, materialActual: 5.045, selectedMin: 1, selectedMax: 1, items: [item] })
+    if (!created.ok) throw new Error(created.error)
+    expect(await getQuote(created.data.id)).toMatchObject({ data: { subtotal: '5.05', finalTotal: '5.56' } })
+  })
+
+  it('keeps unassigned labour and materials in the overall amount until a scope is assigned', async () => {
+    const item = { productNameSnapshot: 'Paint', quantity: 1, marketPriceSnapshot: 100, actualPriceSnapshot: 100, isCustom: true, position: 0, workingDays: 1, labourPerDay: 1 }
+    const input = { workingDays: 1, labourPerDay: 1, materialMarket: 100, materialActual: 100, selectedMin: 1, selectedMax: 1, items: [item] }
+    const created = await createQuote(input)
+    if (!created.ok) throw new Error(created.error)
+    const id = created.data.id
+    expect(await getQuote(id)).toMatchObject({ data: { subtotal: '600.00', finalTotal: '660.00' } })
+    const freeRow = { ...item, areaScopeSnapshot: 'roof', marketPriceSnapshot: 0, actualPriceSnapshot: 0, workingDays: 0, position: 1 }
+    expect(await updateQuote({ ...input, id, items: [item, freeRow] })).toMatchObject({ ok: true })
+    expect(await getQuote(id)).toMatchObject({ data: { subtotal: '0.00', finalTotal: '0.00' } })
+  })
+
   it('reports that dev saves never start a requested sync', async () => {
     const input = { workingDays: 0, labourPerDay: 0, materialMarket: 0, materialActual: 0, selectedMin: 1, selectedMax: 1, items: [] }
     const created = await createQuote({ ...input, syncJobber: true })

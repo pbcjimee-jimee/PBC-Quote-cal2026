@@ -1,3 +1,4 @@
+import { connection } from 'next/server'
 import { QuoteForm } from '@/components/quote-form/quote-form'
 import { QuoteLoadError } from '@/components/quote-form/quote-load-error'
 import { listAreas } from '@/lib/actions/areas'
@@ -11,6 +12,9 @@ import { loadActiveKnowledge } from '@/lib/ai-quote/data'
 import { createClient } from '@/lib/supabase/server'
 
 export default async function QuoteNewPage() {
+  // Let Next.js stop prerendering before the auth lookups handle errors as data.
+  await connection()
+
   const jobberEnabled = !isJobberDisabledInPreview()
   const [settings, areas, quoteLineTemplates] = await Promise.allSettled([
     getPricingSettings(),

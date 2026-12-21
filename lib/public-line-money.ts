@@ -1,4 +1,16 @@
 import Decimal from 'decimal.js'
+import { decimalFromInput } from './quote-labour'
+
+type LineAmount = Decimal | number | string | null
+
+// Each public line is persisted at cent precision before the quote is summed.
+export function publicLineTotal(line: { quantity?: LineAmount; unitPrice?: LineAmount; totalPrice?: LineAmount }): Decimal | undefined {
+  if (line.totalPrice != null && String(line.totalPrice).trim() !== '') {
+    return signedPublicDecimalFromInput(line.totalPrice).toDecimalPlaces(2)
+  }
+  if (line.quantity == null || line.unitPrice == null) return undefined
+  return decimalFromInput(line.quantity).mul(signedPublicDecimalFromInput(line.unitPrice)).toDecimalPlaces(2)
+}
 
 export type PublicLineMoneyResult =
   | { ok: true; value: Decimal }

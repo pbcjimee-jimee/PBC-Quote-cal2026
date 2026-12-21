@@ -24,6 +24,11 @@ describe('Preview deployment safety', () => {
     expect(() => assertPreviewEnvironment(isolated())).not.toThrow()
   })
 
+  it('rejects an OpenAI key in preview', () => {
+    expect(() => assertPreviewEnvironment({ ...isolated(), OPENAI_API_KEY: 'test-only' }))
+      .toThrow('Preview must not contain OpenAI credentials.')
+  })
+
   it('rejects an Anthropic key in preview', () => {
     expect(() => assertPreviewEnvironment({ ...isolated(), ANTHROPIC_API_KEY: 'sk-ant-x' }))
       .toThrow('Preview must not contain Anthropic credentials.')

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  connection: vi.fn(async () => undefined),
   getPricingSettings: vi.fn(),
   listAreas: vi.fn(),
   listProductServices: vi.fn(),
@@ -8,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   quoteForm: vi.fn(() => null),
 }))
 
+vi.mock('next/server', () => ({ connection: mocks.connection }))
 vi.mock('@/lib/actions/settings', () => ({ getPricingSettings: mocks.getPricingSettings }))
 vi.mock('@/lib/actions/areas', () => ({ listAreas: mocks.listAreas }))
 vi.mock('@/lib/actions/product-services', () => ({ listProductServices: mocks.listProductServices }))
@@ -23,6 +25,17 @@ describe('new quote initial load', () => {
     mocks.listAreas.mockResolvedValue({ ok: true, data: [] })
     mocks.listProductServices.mockResolvedValue({ ok: true, data: [] })
     mocks.listQuoteLineTemplates.mockResolvedValue({ ok: true, data: [] })
+  })
+
+  it('stops prerendering before starting request-dependent lookups', async () => {
+    const prerenderSignal = new Error('Request required')
+    mocks.connection.mockRejectedValueOnce(prerenderSignal)
+
+    await expect(QuoteNewPage()).rejects.toBe(prerenderSignal)
+
+    expect(mocks.getPricingSettings).not.toHaveBeenCalled()
+    expect(mocks.listAreas).not.toHaveBeenCalled()
+    expect(mocks.listQuoteLineTemplates).not.toHaveBeenCalled()
   })
 
   it('does not block the initial server render on the full Product and Service catalogue', async () => {

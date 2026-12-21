@@ -383,6 +383,50 @@ describe('quote actions against Supabase', () => {
     const material = quoteInput.items[0]
     const option = { title: 'Extra', selectedMin: 1, selectedMax: 1, items: [material] }
 
+    it('round trips a manual unit price and exact description across a save and reload with new line IDs', async () => {
+      const { rpc } = persistenceFixture()
+      const description = '  Keep this\n\n  exactly.  '
+      const jobberQuoteLines = [
+        { kind: 'line_item', name: 'Total', quantity: 1, unitPrice: 400, position: 1 },
+        { kind: 'line_item', name: 'Extra', quantity: 1, unitPrice: 0, manualUnitPrice: true, description, position: 0 },
+      ]
+      expect(await save({ ...quoteInput, jobberQuoteLines })).toMatchObject({ ok: true })
+      const saved = rpcPayload(rpc, mode + '_quote_with_jobber_sync')
+      const rows = saved.jobber_lines as Record<string, unknown>[]
+      expect(rows[1].description).toBe(description)
+      persistenceFixture({ ...quoteRow, ...(saved.quote as object), jobber_quote_lines: rows.map((row, i) => ({ ...row, id: 'new-' + i })) })
+      const restored = await getQuote(quoteId)
+      if (!restored.ok || !restored.data) throw new Error('Load failed')
+      expect(restored.data.jobberQuoteLines[0]).toMatchObject({ name: 'Extra', manualUnitPrice: true, description, unitPrice: '0.00' })
+      expect(restored.data.jobberQuoteLines[1].manualUnitPrice).not.toBe(true)
+      expect(restored.data.pricingSettingsSnapshot).toEqual(DEFAULT_PRICING_SETTINGS)
+    })
+
+    it('saves legacy quote labour as the original daily crew for the next read', async () => {
+      const { rpc } = persistenceFixture()
+      expect(await save({ ...quoteInput, workingDays: 2, labourPerDay: 3, materialMarket: 0, materialActual: 0, items: [] })).toMatchObject({ ok: true })
+      expect(rpcPayload(rpc, mode + '_quote_with_jobber_sync').quote).toMatchObject({
+        working_days: '2.00', labour_per_day: '3.00', subtotal: '3000.00', final_total: '3300.00',
+      })
+    })
+
+    it('rounds the verified unassigned material sum before GST', async () => {
+      const { rpc } = persistenceFixture()
+      const items = [{ ...material, quantity: 0.5, marketPriceSnapshot: 10.09, workingDays: 0 }]
+      expect(await save({ ...quoteInput, items })).toMatchObject({ ok: true })
+      expect(rpcPayload(rpc, mode + '_quote_with_jobber_sync').quote).toMatchObject({ subtotal: '5.05', final_total: '5.56' })
+    })
+
+    it.each([false, true])('saves the correct main totals with a free assigned row present: %s', async assigned => {
+      const { rpc } = persistenceFixture()
+      const items = [{ ...material, marketPriceSnapshot: 100, workingDays: 1, labourPerDay: 1 },
+        ...(assigned ? [{ ...material, areaScopeSnapshot: 'interior', marketPriceSnapshot: 0, workingDays: 0, labourPerDay: 1, position: 1 }] : [])]
+      expect(await save({ ...quoteInput, items, materialMarket: 100 })).toMatchObject({ ok: true })
+      expect(rpcPayload(rpc, mode + '_quote_with_jobber_sync').quote).toMatchObject({
+        subtotal: assigned ? '0.00' : '600.00', final_total: assigned ? '0.00' : '660.00',
+      })
+    })
+
     it.each([
       [{ workingDays: -1 }, 'Check the quote values: Total working days must be 0 or more.'],
       [{ workingDays: -1, labourPerDay: -1 }, 'Check the quote values: Total working days must be 0 or more. (+1 more)'],
@@ -711,6 +755,30 @@ describe('quote actions against Supabase', () => {
     expect((await createQuote({ ...comparisonInput, paintComparisons: [comparison], jobberQuoteLines: [] })).ok).toBe(false)
     expect(rpc).not.toHaveBeenCalled()
   })
+  it('keeps manual prices distinct when a caller omits line positions', async () => {
+    const { rpc } = persistenceFixture()
+    const jobberQuoteLines = [
+      { kind: 'line_item', name: 'Trim', quantity: 1, unitPrice: 200, manualUnitPrice: true },
+      { kind: 'line_item', name: 'Total', quantity: 1, unitPrice: 1500 },
+    ]
+    expect((await createQuote({ ...quoteInput, jobberQuoteLines })).ok).toBe(true)
+    const saved = rpcPayload(rpc, 'create_quote_with_jobber_sync')
+    persistenceFixture({ ...quoteRow, ...(saved.quote as object), jobber_quote_lines: saved.jobber_lines })
+    const restored = await getQuote(quoteId)
+    if (!restored.ok || !restored.data) throw new Error('Load failed')
+    expect(restored.data.jobberQuoteLines.map(line => !!line.manualUnitPrice)).toEqual([true, false])
+  })
+
+  it('rounds each public line before summing the RPC revision amount', async () => {
+    const { rpc } = persistenceFixture()
+    const jobberQuoteLines = ['Paint', 'Trim'].map(name => ({ name, kind: 'line_item', quantity: 0.5, unitPrice: 1.01 }))
+    expect((await createQuote({ ...quoteInput, jobberQuoteLines })).ok).toBe(true)
+    expect(rpcPayload(rpc, 'create_quote_with_jobber_sync')).toMatchObject({
+      jobber_lines: [{ total_price: '0.51' }, { total_price: '0.51' }],
+      price_revision: { new_jobber_lines_total: '1.02' },
+    })
+  })
+
   it('persists signed optional policy and logical keys through the atomic save boundary', async () => {
     const { rpc } = persistenceFixture()
     const result = await createQuote({ ...quoteInput,

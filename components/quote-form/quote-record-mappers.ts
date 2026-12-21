@@ -69,6 +69,7 @@ export function mapJobberQuoteLinesToState(quote: QuoteRecord): JobberQuoteLineI
     description: line.description ?? '',
     quantity: line.quantity ?? '1',
     unitPrice: line.unitPrice ?? '0',
+    manualUnitPrice: line.manualUnitPrice,
     taxable: line.taxable,
     clientVisible: line.clientVisible,
     jobberLineItemId: line.jobberLineItemId ?? undefined,

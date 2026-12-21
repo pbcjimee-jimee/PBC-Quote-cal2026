@@ -1,10 +1,8 @@
 import type { ProductRecord } from '@/lib/products/types'
 import type { MaterialItem } from './types'
 
-export function createProductMaterialItem(product: ProductRecord): MaterialItem {
+export function createProductMaterialItem(product: ProductRecord, id: string = crypto.randomUUID()): MaterialItem {
   const trustedPrice = product.rrpPrice ?? product.marketPrice ?? product.price ?? product.actualPrice
-  const id = crypto.randomUUID()
-
   return {
     id,
     logicalKey: id,

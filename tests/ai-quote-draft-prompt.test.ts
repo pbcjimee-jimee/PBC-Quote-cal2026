@@ -60,6 +60,20 @@ describe('quote draft prompt', () => {
     expect(text.match(/<memo>/g)).toHaveLength(1)
   })
 
+  it('redacts contacts in the cached guides and the photo analysis sent to the draft model', () => {
+    const result = prompt({
+      knowledge: { ...knowledge, styleGuide: 'Email owner@example.com', pricingGuide: 'Call 0412 345 678' },
+      photoFindings: [{ area: 'Hall', kind: 'problem', issue: 'Contact owner@example.com',
+        suggestedTreatment: 'Call 0412 345 678', photoRefs: [1, 3], confidence: 'medium' }],
+    })
+    expect(result.system[1]).toContain('Email [email]')
+    expect(result.system[1]).toContain('Call [phone]')
+    expect(userText(result)).toContain('Contact [email]')
+    expect(userText(result)).toContain('Call [phone]')
+    expect(userText(result)).toContain('"photoRefs":[1,3]')
+    expect(JSON.stringify(result)).not.toMatch(/owner@example|0412 345 678/)
+  })
+
   it('includes escaped photo findings after the memo only when available', () => {
     expect(userText(prompt())).not.toContain('<photo_findings>')
     const text = userText(prompt({ photoFindings: [{ area: 'Stairwell', kind: 'access',
@@ -78,19 +92,18 @@ describe('quote draft prompt', () => {
     }
   })
 
-  it('puts rules, knowledge and sorted catalog in system with caching on the last block', () => {
+  it('keeps rules, knowledge and sorted catalog in a stable system prefix', () => {
     const { system } = prompt()
-    expect(system[0].text).toBe(QUOTE_DRAFT_RULES)
-    expect(system[1].text).toContain(knowledge.styleGuide)
-    expect(system[1].text).toContain(knowledge.pricingGuide)
-    const text = system[2].text
+    expect(system[0]).toBe(QUOTE_DRAFT_RULES)
+    expect(system[1]).toContain(knowledge.styleGuide)
+    expect(system[1]).toContain(knowledge.pricingGuide)
+    const text = system[2]
     expect(text.indexOf('a-service|')).toBeLessThan(text.indexOf('z-service|'))
     expect(text.indexOf('a-product|')).toBeLessThan(text.indexOf('z-product|'))
     expect(text).toContain('a-product|a-product|Low sheen|10|tin|95')
     expect(text).not.toContain('51.87')
     expect(text).not.toContain('d'.repeat(201))
-    expect(system.at(-1)?.cache_control).toEqual({ type: 'ephemeral' })
-    expect(system.slice(0, -1).every(block => !block.cache_control)).toBe(true)
+    expect(system).toHaveLength(3)
     expect(prompt({ catalog: { products: [...catalog.products].reverse(), productServices: [...catalog.productServices].reverse() } }).system).toEqual(system)
   })
 

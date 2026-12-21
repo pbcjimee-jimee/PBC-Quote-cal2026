@@ -1,4 +1,5 @@
 import { act, createElement, useState } from 'react'
+import Decimal from 'decimal.js'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
@@ -20,6 +21,14 @@ function markup(plan = emptyPlan, isEditMode = false, syncPreview = preview) {
 }
 
 describe('Jobber sync confirmation content', () => {
+  it('identifies excluded inputs separately from the quote difference', () => {
+    const html = renderToStaticMarkup(createElement(JobberSyncConfirmDialog, {
+      plan: emptyPlan, preview, isEditMode: false, returnFocusTo: null, onCancel: vi.fn(), onConfirm: vi.fn(),
+      basis: 'grouped', unassigned: { count: 1, materialMarket: new Decimal(50), labourDays: new Decimal('1.5') },
+    }))
+    for (const value of ['1 unassigned material', 'RRP $50.00', '1.5 person-days', '$25.00']) expect(html).toContain(value)
+  })
+
   it('shows the exact summary, eight deletion names, unknown-name fallback and remaining count', () => {
     const html = markup({ updateCount: 2, createCount: 3, deleteItems: Array.from({ length: 10 }, (_, i) => ({ id: String(i), name: i === 0 ? null : `Deleted name ${i}` })) })
     for (const text of ['Send these changes to Jobber?', 'Update 2 existing line(s)', 'Add 3 new line(s)', 'Delete 10 line(s) from Jobber',

@@ -1,8 +1,8 @@
 import 'server-only'
 
-import type Anthropic from '@anthropic-ai/sdk'
+import type OpenAI from 'openai'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { createAnthropicClient, runStructuredClaudeRequest, type AiErrorCode } from '@/lib/ai-quote/anthropic'
+import { createOpenAIClient, runStructuredOpenAIRequest, type AiErrorCode } from '@/lib/ai-quote/openai'
 import { AI_QUOTE_LIMITS, AI_QUOTE_MODELS, AI_QUOTE_PROMPT_VERSIONS } from '@/lib/ai-quote/config'
 import { loadActiveKnowledge } from '@/lib/ai-quote/data'
 import { buildPhotoAnalysisPrompt } from '@/lib/ai-quote/photo-analysis-prompt'
@@ -70,7 +70,7 @@ export async function analyzeQuotePhotos(supabase: SupabaseClient<Database>, inp
   memo: string
   jobberContext: DraftJobberContext | null
   signal?: AbortSignal
-  client?: Anthropic
+  client?: OpenAI
   fetcher?: MicrosoftFetcher
 }): Promise<
   | { ok: true; runId: string; findings: AiPhotoFinding[]; photoCount: number; skippedCount: number; photoLabels: Array<{ ref: number; name: string }> }
@@ -101,7 +101,7 @@ export async function analyzeQuotePhotos(supabase: SupabaseClient<Database>, inp
       }
       input.signal?.throwIfAborted()
       const prompt = buildPhotoAnalysisPrompt({ knowledge, memo, jobberContext: input.jobberContext, photos })
-      const result = await runStructuredClaudeRequest(input.client ?? createAnthropicClient(), {
+      const result = await runStructuredOpenAIRequest(input.client ?? createOpenAIClient(), {
         ...prompt, model: AI_QUOTE_MODELS.analysis, schema: photoAnalysisOutputSchema,
         maxTokens: AI_QUOTE_LIMITS.photoAnalysisMaxTokens, signal: input.signal,
       })

@@ -1,13 +1,14 @@
 import 'server-only'
 
-import type Anthropic from '@anthropic-ai/sdk'
+import type OpenAI from 'openai'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { createAnthropicClient, runStructuredClaudeRequest, type AiErrorCode } from '@/lib/ai-quote/anthropic'
+import { createOpenAIClient, runStructuredOpenAIRequest, type AiErrorCode } from '@/lib/ai-quote/openai'
 import { AI_QUOTE_LIMITS, AI_QUOTE_MODELS, AI_QUOTE_PROMPT_VERSIONS } from '@/lib/ai-quote/config'
 import { loadActiveKnowledge, loadDraftCatalog, loadQuoteExamples, loadSimilarQuoteCandidates } from '@/lib/ai-quote/data'
 import { buildQuoteDraftPrompt } from '@/lib/ai-quote/draft-prompt'
 import { aiDraftModelOutputSchema } from '@/lib/ai-quote/draft-schema'
 import { validateAiQuoteDraft } from '@/lib/ai-quote/draft-validation'
+import type { AI_EVAL_MODELS } from '@/lib/ai-quote/models'
 import { redactContactDetails } from '@/lib/ai-quote/pii'
 import { finishRun, startRun } from '@/lib/ai-quote/runs'
 import { rankSimilarQuotes } from '@/lib/ai-quote/similar-quotes'
@@ -16,14 +17,14 @@ import type { Database } from '@/lib/supabase/types'
 
 export async function generateQuoteDraft(supabase: SupabaseClient<Database>, input: {
   kind: 'quote_draft' | 'eval_draft'
-  model?: string
+  model?: (typeof AI_EVAL_MODELS)[keyof typeof AI_EVAL_MODELS]
   memo: string
   jobberContext: DraftJobberContext | null
   photoFindings?: AiPhotoFinding[]
   photoCount?: number
   excludeQuoteIds?: string[]
   signal?: AbortSignal
-  client?: Anthropic
+  client?: OpenAI
 }): Promise<
   | { ok: true; runId: string; draft: AiQuoteDraft }
   | { ok: false; runId: string | null; errorCode: AiErrorCode | 'no_knowledge' }
@@ -60,7 +61,7 @@ export async function generateQuoteDraft(supabase: SupabaseClient<Database>, inp
       const photoFindings = input.photoFindings ?? []
       const prompt = buildQuoteDraftPrompt({ knowledge, catalog, examples, jobberContext: input.jobberContext, memo, photoFindings })
       input.signal?.throwIfAborted()
-      const result = await runStructuredClaudeRequest(input.client ?? createAnthropicClient(), {
+      const result = await runStructuredOpenAIRequest(input.client ?? createOpenAIClient(), {
         ...prompt, model, schema: aiDraftModelOutputSchema, maxTokens: AI_QUOTE_LIMITS.draftMaxTokens, signal: input.signal,
       })
       outcome = { ...outcome, model: result.model ?? model, usage: result.usage ?? undefined }

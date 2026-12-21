@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   notFound: vi.fn(() => { throw new Error('NEXT_NOT_FOUND') }),
 }))
 
+vi.mock('next/server', () => ({ connection: async () => undefined }))
 vi.mock('@/lib/actions/settings', () => ({ getPricingSettings: mocks.getPricingSettings }))
 vi.mock('@/lib/actions/areas', () => ({ listAreas: mocks.listAreas, createArea: vi.fn() }))
 vi.mock('@/lib/actions/quote-line-templates', () => ({ listQuoteLineTemplates: mocks.listQuoteLineTemplates }))

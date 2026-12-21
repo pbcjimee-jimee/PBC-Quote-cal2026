@@ -14,7 +14,7 @@ function admin(email: string | null, profileEmail = 'jimee@paintbuddyco.com.au')
 beforeEach(() => {
   vi.resetAllMocks()
   vi.stubEnv('VERCEL_ENV', 'production')
-  vi.stubEnv('ANTHROPIC_API_KEY', 'test-key')
+  vi.stubEnv('OPENAI_API_KEY', 'test-key')
   vi.stubEnv('NEXT_PUBLIC_DEV_NO_AUTH', 'false')
 })
 afterEach(() => vi.unstubAllEnvs())
@@ -57,7 +57,7 @@ describe('AI availability for an account', () => {
   })
 
   it.each([['VERCEL_ENV', 'preview', 'preview'], ['NEXT_PUBLIC_DEV_NO_AUTH', 'true', 'dev_no_auth'],
-    ['ANTHROPIC_API_KEY', '', 'missing_key']])('preserves environment priority for %s', (name, value, reason) => {
+    ['OPENAI_API_KEY', '', 'missing_key']])('preserves environment priority for %s', (name, value, reason) => {
     vi.stubEnv(name, value)
     expect(getAiQuoteAvailabilityForUser('other@paintbuddyco.com.au')).toMatchObject({ enabled: false, reason })
   })

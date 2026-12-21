@@ -1282,6 +1282,7 @@
   .pbc-quote-workspace-nav__category[aria-pressed="true"] { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
   .pbc-quote-workspace-nav__issues { flex-shrink: 0; border-radius: 10px; padding: 2px 5px; background: var(--danger-soft); color: var(--danger); font-size: 12px; }
   .pbc-quote-workspace-section, .pbc-quote-form [data-error-key] { scroll-margin-top: calc(var(--quote-header-offset) + 84px); }
+  .pbc-ai-draft :is(button, input, textarea) { scroll-margin-block: calc(var(--quote-header-offset) + 84px) calc(120px + env(safe-area-inset-bottom)); }
   .pbc-quote-workspace-section[data-active="true"] { display: flex; flex-direction: column; gap: 16px; }
   .pbc-quote-form .pbc-topbar .pbc-topbar__right > div { display: none; }
   .pbc-quote-form .pbc-pagehead > p { display: none; }

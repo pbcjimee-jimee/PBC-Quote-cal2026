@@ -1,4 +1,4 @@
-import type Anthropic from '@anthropic-ai/sdk'
+import type OpenAI from 'openai'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Database } from '@/lib/supabase/types'
@@ -6,7 +6,7 @@ import { MicrosoftAuthError } from '@/lib/microsoft/graph'
 
 const mocks = vi.hoisted(() => ({
   token: vi.fn(), images: vi.fn(), thumbnail: vi.fn(), knowledge: vi.fn(),
-  startRun: vi.fn(), finishRun: vi.fn(), createClient: vi.fn(), claude: vi.fn(),
+  startRun: vi.fn(), finishRun: vi.fn(), createClient: vi.fn(), openai: vi.fn(),
 }))
 vi.mock('@/lib/microsoft/tokens', () => ({ getUsableMicrosoftAccessToken: mocks.token }))
 vi.mock('@/lib/microsoft/graph', async importOriginal => ({
@@ -15,14 +15,14 @@ vi.mock('@/lib/microsoft/graph', async importOriginal => ({
 }))
 vi.mock('@/lib/ai-quote/data', () => ({ loadActiveKnowledge: mocks.knowledge }))
 vi.mock('@/lib/ai-quote/runs', () => ({ startRun: mocks.startRun, finishRun: mocks.finishRun }))
-vi.mock('@/lib/ai-quote/anthropic', () => ({ createAnthropicClient: mocks.createClient, runStructuredClaudeRequest: mocks.claude }))
+vi.mock('@/lib/ai-quote/openai', () => ({ createOpenAIClient: mocks.createClient, runStructuredOpenAIRequest: mocks.openai }))
 
 import { analyzeQuotePhotos } from '@/lib/ai-quote/photo-analysis-service'
 import { buildPhotoAnalysisPrompt } from '@/lib/ai-quote/photo-analysis-prompt'
 import { photoAnalysisOutputSchema } from '@/lib/ai-quote/photo-analysis-schema'
 
 const supabase = {} as SupabaseClient<Database>
-const client = {} as Anthropic
+const client = {} as OpenAI
 const usage = { inputTokens: 123, outputTokens: 45, cacheReadTokens: 20, cacheWriteTokens: 10 }
 const knowledge = { id: 'guide-1', version: 1, styleGuide: 'PBC style', pricingGuide: 'Prepare surfaces' }
 const finding = { area: 'Stairwell', kind: 'access', issue: 'High walls', suggestedTreatment: 'Use access equipment',
@@ -40,27 +40,34 @@ beforeEach(() => {
   mocks.startRun.mockResolvedValue('run-1')
   mocks.finishRun.mockResolvedValue(undefined)
   mocks.createClient.mockReturnValue(client)
-  mocks.claude.mockResolvedValue(success())
+  mocks.openai.mockResolvedValue(success())
 })
 afterEach(() => vi.useRealTimers())
 
 describe('photo analysis prompt', () => {
   it('sends numbered image blocks and safe context, never filenames, folder names, addresses or prices', () => {
-    const photos = [{ ...photo, name: 'private-address.png', folderName: 'secret-folder' }, photo]
+    const photos = [{ ...photo, name: 'private-address.png', folderName: 'secret-folder' },
+      { mediaType: 'image/jpeg' as const, data: 'anBlZw==' }, { mediaType: 'image/webp' as const, data: 'd2VicA==' }]
     const prompt = buildPhotoAnalysisPrompt({ knowledge, memo: 'Paint <walls> call 0412 345 678 or private@example.com',
       photos, jobberContext: { jobberQuoteId: 'secret-id', workType: 'Interior', customerType: 'Residential', areaSqft: 1500,
         existingLines: [{ name: 'Stairwell', description: '15 Private Street', quantity: 1, unitPrice: 4321 }] },
     })
     const serialized = JSON.stringify(prompt)
     expect(serialized).not.toMatch(/private-address|secret-folder|15 Private Street|secret-id|4321|0412|private@example.com/)
-    expect(serialized).toContain('photo 01')
-    expect(serialized).toContain('photo 02')
     expect(serialized).toContain('<memo>Paint &lt;walls&gt; call [phone] or [email]</memo>')
     expect(serialized).toContain('Stairwell')
     expect(serialized).toContain('Interior')
     expect(serialized).toContain('1500')
-    const content = prompt.messages[0].content
-    expect(Array.isArray(content) && content.filter(block => block.type === 'image')).toHaveLength(2)
+    expect(prompt.system).toEqual([expect.stringContaining('photo-analysis-v1'), expect.stringContaining(knowledge.styleGuide)])
+    expect(prompt.messages[0].content).toEqual([
+      { type: 'input_text', text: 'photo 01' },
+      { type: 'input_image', image_url: 'data:image/png;base64,cGhvdG8=', detail: 'auto' },
+      { type: 'input_text', text: 'photo 02' },
+      { type: 'input_image', image_url: 'data:image/jpeg;base64,anBlZw==', detail: 'auto' },
+      { type: 'input_text', text: 'photo 03' },
+      { type: 'input_image', image_url: 'data:image/webp;base64,d2VicA==', detail: 'auto' },
+      { type: 'input_text', text: expect.stringContaining('<memo>') },
+    ])
   })
 
   it('leaves length and reference limits to server validation', () => {
@@ -71,22 +78,22 @@ describe('photo analysis prompt', () => {
 
 describe('analyze quote photos', () => {
   it('validates findings against downloaded photos and stores only findings, count and item IDs', async () => {
-    mocks.claude.mockResolvedValue({ ...success(), data: { findings: [
+    mocks.openai.mockResolvedValue({ ...success(), data: { findings: [
       { ...finding, photoRefs: [0, 2, 3, 31] }, { ...finding, photoRefs: [0, 31] }, { ...finding, kind: 'other' },
     ] } })
     const result = await analyzeQuotePhotos(supabase, { ...input(), memo: 'call private@example.com' })
     expect(result).toEqual({ ok: true, runId: 'run-1', findings: [{ ...finding, photoRefs: [2] }], photoCount: 2,
       skippedCount: 0, photoLabels: [{ ref: 1, name: 'private-address.png' }, { ref: 2, name: 'z.png' }] })
     expect(mocks.startRun).toHaveBeenCalledExactlyOnceWith(supabase, {
-      kind: 'photo_analysis', model: 'claude-opus-5-5', promptVersion: 'photo-analysis-v1',
+      kind: 'photo_analysis', model: 'gpt-6.3-astra', promptVersion: 'photo-analysis-v1',
       knowledgeId: 'guide-1', jobberQuoteId: null, memo: 'call [email]',
     })
     expect(mocks.finishRun).toHaveBeenCalledExactlyOnceWith(supabase, 'run-1', {
       status: 'succeeded', model: 'actual-model', usage,
       output: { findings: [{ ...finding, photoRefs: [2] }], photoCount: 2, photoItemIds: ['image-1', 'image-2'] },
     })
-    expect(mocks.claude).toHaveBeenCalledWith(client, expect.objectContaining({ model: 'claude-opus-5-5', maxTokens: 8000 }))
-    expect(JSON.stringify(mocks.claude.mock.calls)).not.toContain('private-address')
+    expect(mocks.openai).toHaveBeenCalledWith(client, expect.objectContaining({ model: 'gpt-6.3-astra', maxTokens: 8000 }))
+    expect(JSON.stringify(mocks.openai.mock.calls)).not.toContain('private-address')
     expect(mocks.createClient).not.toHaveBeenCalled()
   })
 
@@ -97,18 +104,18 @@ describe('analyze quote photos', () => {
     expect(mocks.finishRun.mock.calls[0][2].output.photoItemIds).toEqual(['image-2'])
   })
 
-  it.each(['empty folder', 'all thumbnails failed'])('returns no_photos for %s without calling Claude', async scenario => {
+  it.each(['empty folder', 'all thumbnails failed'])('returns no_photos for %s without calling OpenAI', async scenario => {
     if (scenario === 'empty folder') mocks.images.mockResolvedValue([])
     else mocks.thumbnail.mockResolvedValue(null)
     expect(await analyzeQuotePhotos(supabase, input())).toMatchObject({ ok: false, errorCode: 'no_photos' })
-    expect(mocks.claude).not.toHaveBeenCalled()
+    expect(mocks.openai).not.toHaveBeenCalled()
   })
 
   it.each(['not_connected', 'reconnect_required'])('returns %s without starting a run', async reason => {
     mocks.token.mockResolvedValue({ ok: false, reason })
     expect(await analyzeQuotePhotos(supabase, input())).toEqual({ ok: false, runId: null, errorCode: reason })
     expect(mocks.startRun).not.toHaveBeenCalled()
-    expect(mocks.claude).not.toHaveBeenCalled()
+    expect(mocks.openai).not.toHaveBeenCalled()
   })
 
   it('requires active knowledge before starting analysis', async () => {
@@ -120,7 +127,7 @@ describe('analyze quote photos', () => {
   it.each(['images', 'thumbnail'] as const)('maps Graph auth errors during %s to reconnect_required', async stage => {
     mocks[stage].mockRejectedValue(new MicrosoftAuthError())
     expect(await analyzeQuotePhotos(supabase, input())).toMatchObject({ ok: false, errorCode: 'reconnect_required' })
-    expect(mocks.claude).not.toHaveBeenCalled()
+    expect(mocks.openai).not.toHaveBeenCalled()
     expect(mocks.finishRun).toHaveBeenCalledExactlyOnceWith(supabase, 'run-1', { status: 'failed', errorCode: 'reconnect_required' })
   })
 
@@ -142,13 +149,13 @@ describe('analyze quote photos', () => {
     expect(mocks.finishRun.mock.calls[0][2].output.photoItemIds).toEqual(Array.from({ length: 30 }, (_, i) => `id-${i}`))
   })
 
-  it('aborts a stuck collection after 60 seconds and does not call Claude', async () => {
+  it('aborts a stuck collection after 60 seconds and does not call OpenAI', async () => {
     vi.useFakeTimers()
     mocks.images.mockImplementation(() => new Promise(() => {}))
     const result = analyzeQuotePhotos(supabase, input())
     await vi.advanceTimersByTimeAsync(60000)
     expect(await result).toMatchObject({ ok: false, errorCode: 'timeout' })
-    expect(mocks.claude).not.toHaveBeenCalled()
+    expect(mocks.openai).not.toHaveBeenCalled()
     expect(mocks.finishRun).toHaveBeenCalledTimes(1)
   })
 
@@ -168,21 +175,21 @@ describe('analyze quote photos', () => {
     expect(await analyzeQuotePhotos(supabase, { ...input(), fetcher, signal: controller.signal }))
       .toMatchObject({ ok: false, errorCode: 'timeout' })
     expect(fetcher).toHaveBeenCalledTimes(1)
-    expect(mocks.claude).not.toHaveBeenCalled()
+    expect(mocks.openai).not.toHaveBeenCalled()
   })
 
   it.each([
     ['refusal', 'refused', 'refusal'], ['max_tokens', 'failed', 'validation'], ['invalid_output', 'failed', 'validation'],
     ['rate_limited', 'failed', 'rate_limited'], ['timeout', 'failed', 'timeout'], ['api_error', 'failed', 'api_error'],
   ])('finalizes %s exactly once and preserves usage', async (errorCode, status, storedCode) => {
-    mocks.claude.mockResolvedValue({ ok: false, errorCode, usage, model: 'actual-model' })
+    mocks.openai.mockResolvedValue({ ok: false, errorCode, usage, model: 'actual-model' })
     expect(await analyzeQuotePhotos(supabase, input())).toEqual({ ok: false, runId: 'run-1', errorCode })
     expect(mocks.finishRun).toHaveBeenCalledExactlyOnceWith(supabase, 'run-1', { status, errorCode: storedCode, usage, model: 'actual-model' })
   })
 
   it('records an abort after the model finishes as failed while preserving usage', async () => {
     const controller = new AbortController()
-    mocks.claude.mockImplementation(async () => { controller.abort(); return success() })
+    mocks.openai.mockImplementation(async () => { controller.abort(); return success() })
     expect(await analyzeQuotePhotos(supabase, { ...input(), signal: controller.signal }))
       .toEqual({ ok: false, runId: 'run-1', errorCode: 'timeout' })
     expect(mocks.finishRun).toHaveBeenCalledExactlyOnceWith(supabase, 'run-1', {

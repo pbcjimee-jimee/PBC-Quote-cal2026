@@ -45,7 +45,8 @@ describe('monthly budget section', () => {
     expect(input.getAttribute('min')).toBe('1')
     expect(input.getAttribute('max')).toBe('1000')
     expect(input.getAttribute('step')).toBe('1')
-    expect(container.textContent).toContain('Also keep the spend limit in Anthropic Console at or above this amount.')
+    expect(container.textContent).toContain('OpenAI costs depend on the model and token usage.')
+    expect(container.textContent).not.toContain('Anthropic')
   })
 
   it('saves a new limit and announces success', async () => {

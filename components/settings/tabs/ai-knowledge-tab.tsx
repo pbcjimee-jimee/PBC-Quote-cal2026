@@ -326,7 +326,7 @@ export default function AiKnowledgeTab({ initialKnowledge, aiAvailability, onKno
           }
         }}>
           <h2 id="ai-analyze-title">Analyze past quotes?</h2>
-          <p id="ai-analyze-description">This takes up to a few minutes and costs about $1; you’ll review the draft before it is used.</p>
+          <p id="ai-analyze-description">Analysis can take up to a few minutes. Cost depends on token usage. You’ll review the draft before it is used.</p>
           <div className="pbc-dialog__actions">
             <button ref={cancelRef} type="button" className="pbc-btn pbc-btn--ghost" onClick={() => setConfirmation(false)}>Cancel</button>
             <button ref={confirmRef} type="button" className="pbc-btn pbc-btn--primary" onClick={() => void analyze()}>Start analysis</button>

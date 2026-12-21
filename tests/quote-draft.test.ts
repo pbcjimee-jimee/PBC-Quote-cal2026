@@ -12,6 +12,28 @@ import {
 } from '@/components/quote-form/quote-draft'
 
 describe('quote form draft persistence', () => {
+  it('round trips generated IDs and discards only broken ownership information', () => {
+    const rows = { materialIds: ['m'], lineIds: ['l'], optionLinks: [{ lineId: 'o-line', optionId: 'o' }] }
+    const line = { id: 'l', kind: 'text' as const, name: 'Walls', description: '', quantity: '1', unitPrice: '0', taxable: false, clientVisible: true }
+    const meta = { priceSource: 'none' as const, priceWeight: 0, catalogUnitPrice: null }
+    const stored = sanitizeQuoteFormDraftForStorage({ ...createEmptyQuoteFormDraft(), updatedAt: '2026-11-12T00:00:00Z',
+      aiDraftRunId: '00000000-0000-4000-8000-000000000001', aiAppliedRows: rows, customerName: 'Preserved',
+      materials: [{ id: 'm', productId: 'p', name: 'Paint', quantity: '1', workingDays: '1', labourPerDay: '1', marketPrice: '1', actualPrice: '1', isCustom: false }],
+      aiLineMeta: { l: meta, 'o-line': { ...meta, optionId: 'o' } },
+      jobberQuoteLines: [line, { ...line, id: 'o-line', kind: 'line_item', name: 'Extra' }],
+      options: [{ id: 'o', title: 'Extra', materials: [], selectedMin: 1, selectedMax: 1, isExpanded: true }],
+    })
+    const read = (aiAppliedRows: unknown) => parseQuoteFormDraft(JSON.stringify({ ...stored, aiAppliedRows }), new Date('2026-11-12T01:00:00Z'))
+    expect(read(stored.aiAppliedRows)?.aiAppliedRows).toEqual(rows)
+    for (const invalid of [undefined, null, {}, { ...rows, materialIds: ['missing'] }, { ...rows, lineIds: ['l', 'l'] },
+      { ...rows, optionLinks: [{ optionId: 'o', lineId: 'l' }] }, { ...rows, optionLinks: [...rows.optionLinks, ...rows.optionLinks] }]) {
+      const restored = read(invalid)
+      expect(restored?.aiAppliedRows).toBeUndefined()
+      expect(restored?.customerName).toBe('Preserved')
+      expect(restored?.aiDraftRunId).toBe(stored.aiDraftRunId)
+    }
+  })
+
   it.each([7, null, undefined])('round-trips base quote version %s without changing the draft schema', baseQuoteVersion => {
     const draft = { ...createEmptyQuoteFormDraft(), baseQuoteVersion, updatedAt: '2026-11-12T00:00:00.000Z' }
     const stored = sanitizeQuoteFormDraftForStorage(draft)

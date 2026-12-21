@@ -39,6 +39,10 @@ export function assertPreviewEnvironment(env: Record<string, string | undefined>
     throw new Error('Preview must not contain Jobber credentials or callback configuration.')
   }
 
+  if (env.OPENAI_API_KEY) {
+    throw new Error('Preview must not contain OpenAI credentials.')
+  }
+
   if (env.ANTHROPIC_API_KEY) {
     throw new Error('Preview must not contain Anthropic credentials.')
   }

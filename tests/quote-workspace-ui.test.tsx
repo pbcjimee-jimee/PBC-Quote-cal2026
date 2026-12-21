@@ -188,6 +188,7 @@ async function mountQuoteForm(options: {
   const restoreElementRuntime = installElementRuntime()
   const storage = options.storage ?? new MemoryStorage()
   Object.assign(window, {
+    confirm: vi.fn(() => true),
     cancelAnimationFrame: vi.fn(),
     clearTimeout: globalThis.clearTimeout.bind(globalThis),
     history: { pushState: vi.fn() },
@@ -325,6 +326,56 @@ describe('quote workspace structure', () => {
     } finally { await mounted.cleanup() }
   })
 
+  it.each([false, true])('preserves legacy quote labour on save with an unpriced material: %s', async withMaterial => {
+    vi.mocked(updateQuote).mockReset().mockResolvedValueOnce({ ok: false, error: 'Held for inspection' })
+    const initialQuote = createQuoteRecord({
+      workingDays: '2.00', labourPerDay: '6.00', selectedMin: 1, selectedMax: 1,
+      items: withMaterial ? [{ id: 'material-1', quoteId: 'quote-workspace-1', productId: null, productNameSnapshot: 'Paint',
+        marketPriceSnapshot: '0', actualPriceSnapshot: '0', quantity: '1', workingDays: null, labourPerDay: null,
+        areaId: null, areaNameSnapshot: null, areaScopeSnapshot: null, isCustom: true, position: 0 }] : [],
+    })
+    const mounted = await mountQuoteForm({ initialQuote })
+    try {
+      const review = findWorkspace(mounted.container, 'review')!.textContent
+      expect(review).toContain('$3000.00')
+      expect(review).toContain('$3300.00')
+      await act(async () => findButton(mounted.container, 'Save changes')!.dispatchEvent(new Event('click', { bubbles: true })))
+      const saved = vi.mocked(updateQuote).mock.calls[0][0] as ReturnType<typeof buildQuoteSavePayload>
+      expect(saved).toMatchObject({ workingDays: 2, labourPerDay: 3 })
+      expect(saved.items).toHaveLength(withMaterial ? 1 : 0)
+      if (withMaterial) {
+        expect(saved.items[0].workingDays).toBeUndefined()
+        expect(saved.items[0].labourPerDay).toBeUndefined()
+      }
+    } finally { await mounted.cleanup() }
+  })
+
+  it.each([375, 1280])('matches review, mobile bar and sync for unassigned materials at %i', async viewportWidth => {
+    vi.mocked(createQuote).mockClear()
+    vi.mocked(updateQuote).mockClear()
+    const initialQuote = createQuoteRecord({ jobberQuoteId: 'jobber-1', selectedMin: 1, selectedMax: 1,
+      items: [{ id: 'material-1', quoteId: 'quote-workspace-1', productId: null, productNameSnapshot: 'Paint',
+        marketPriceSnapshot: '100', actualPriceSnapshot: '100', quantity: '1', workingDays: '1', labourPerDay: '1',
+        areaId: null, areaNameSnapshot: null, areaScopeSnapshot: null, isCustom: true, position: 0 }] })
+    const mounted = await mountQuoteForm({ initialQuote, viewportWidth })
+    try {
+      const review = findWorkspace(mounted.container, 'review')!.textContent
+      const mobile = findElement(mounted.container, 'button', b => b.getAttribute('aria-label') === 'Review totals')!.textContent
+      for (const section of [review, mobile]) {
+        expect(section).toContain('$600.00')
+        expect(section).toContain('$660.00')
+      }
+      expect(review).toContain('overall formula')
+      await act(async () => findButton(mounted.container, 'Save & Sync')!.dispatchEvent(new Event('click', { bubbles: true })))
+      const dialog = findElement(mounted.container, 'div', e => e.getAttribute('role') === 'dialog')!
+      expect(dialog.textContent).toContain('PBC subtotal ex GST$600.00')
+      expect(dialog.textContent).toContain('overall formula')
+      await act(async () => findButton(dialog, 'Cancel')!.dispatchEvent(new Event('click', { bubbles: true })))
+      expect(createQuote).not.toHaveBeenCalled()
+      expect(updateQuote).not.toHaveBeenCalled()
+    } finally { await mounted.cleanup() }
+  })
+
   it('does not show AI review controls for a manual quote', async () => {
     const mounted = await mountQuoteForm({ initialQuote: createQuoteRecord({ jobberQuoteId: 'jobber-1' }) })
     try {
@@ -355,6 +406,204 @@ describe('quote workspace structure', () => {
     formulaSelections: [{ scope: 'interior', selectedMin: 4, selectedMax: 1, rationale: 'Standard.' }],
   }
 
+  async function aiClick(container: TestElement, label: string) {
+    await act(async () => findButton(container, label)!.dispatchEvent(new Event('click', { bubbles: true })))
+  }
+
+  async function aiGenerate(container: TestElement) {
+    const notes = container.querySelectorAll('textarea').find(element => element.getAttribute('placeholder')?.startsWith('e.g. Interior repaint:'))!
+    await act(async () => { notes.value = 'Paint bedroom'; notes.dispatchEvent(new Event('input', { bubbles: true })) })
+    await aiClick(container, findButton(container, 'Create new draft') ? 'Create new draft' : 'Create draft')
+  }
+
+  async function aiStored(storage: MemoryStorage) {
+    await act(async () => window.dispatchEvent(new Event('pagehide')))
+    return JSON.parse(storage.getItem(getQuoteDraftStorageKey('user-a'))!) as ReturnType<typeof createEmptyQuoteFormDraft>
+  }
+
+  async function chooseReplace(container: TestElement) {
+    const radio = findElement(container, 'input', input => input.getAttribute('type') === 'radio' && input.parentElement?.textContent.includes('Replace previous AI items') === true)!
+    await act(async () => { radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })) })
+  }
+
+  it('protects a manual quantity across a new draft, replacement and restoration', async () => {
+    const originalFetch = globalThis.fetch
+    const area = { id: 'bedroom', scope: 'interior' as const, name: 'Bedroom', active: true, position: 0 }
+    let run = 0
+    globalThis.fetch = vi.fn().mockImplementation(async () => ({ ok: true, status: 200, json: async () => ({ ok: true, data: {
+      runId: '00000000-0000-4000-8000-00000000000' + (++run), draft: { ...aiDraft, areas: [area] },
+    } }) }))
+    const storage = new MemoryStorage()
+    let mounted = await mountQuoteForm({ areas: [area], storage })
+    try {
+      await aiGenerate(mounted.container)
+      await aiClick(mounted.container, 'Apply to quote')
+      const first = await aiStored(storage)
+      expect(first.aiAppliedRows?.materialIds).toEqual([first.materials[0].id])
+      await aiGenerate(mounted.container)
+      await chooseReplace(mounted.container)
+      expect(mounted.container.textContent).toContain('1 material')
+      await aiClick(mounted.container, 'Apply to quote')
+      const second = await aiStored(storage)
+      expect(second.materials).toHaveLength(1)
+      expect(second.materials[0].id).not.toBe(first.materials[0].id)
+      expect(second.jobberQuoteLines.at(-1)).toEqual(first.jobberQuoteLines.at(-1))
+      const editedId = second.materials[0].id
+      const qty = findElement(mounted.container, 'input', field => field.getAttribute('data-error-key')?.endsWith(editedId + ':quantity') === true)!
+      await act(async () => { qty.value = '3'; qty.dispatchEvent(new Event('input', { bubbles: true })) })
+      await aiGenerate(mounted.container)
+      await chooseReplace(mounted.container)
+      expect(mounted.container.textContent).toContain('Keep existing')
+      await aiClick(mounted.container, 'Apply to quote')
+      const after = await aiStored(storage)
+      expect(after.materials).toMatchObject([{ id: editedId, quantity: '3' }])
+      expect(after.aiAppliedRows?.materialIds).toEqual([])
+      await mounted.cleanup()
+      mounted = await mountQuoteForm({ areas: [area], storage })
+      await aiClick(mounted.container, 'Restore Draft')
+      await aiGenerate(mounted.container)
+      await chooseReplace(mounted.container)
+      expect(mounted.container.textContent).toContain('Keep existing')
+      await aiClick(mounted.container, 'Discard')
+      const restored = await aiStored(storage)
+      expect(restored.materials).toMatchObject([{ id: editedId, quantity: '3' }])
+      expect(restored.aiAppliedRows).toEqual(after.aiAppliedRows)
+      expect(restored.aiDraftRunId).toBe(after.aiDraftRunId)
+    } finally { await mounted.cleanup(); globalThis.fetch = originalFetch }
+  })
+
+  it('keeps the allocation after clearing and retyping the Total quantity', async () => {
+    const originalFetch = globalThis.fetch
+    const area = { id: 'bedroom', scope: 'interior' as const, name: 'Bedroom', active: true, position: 0 }
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true, data: {
+      runId: '00000000-0000-4000-8000-000000000001', draft: { ...aiDraft, areas: [area] },
+    } }) })
+    const mounted = await mountQuoteForm({ areas: [area] })
+    try {
+      await aiGenerate(mounted.container)
+      await aiClick(mounted.container, 'Apply to quote')
+      const total = (await aiStored(mounted.storage)).jobberQuoteLines.at(-1)!
+      const qty = findElement(mounted.container, 'input', field => field.getAttribute('data-error-key') === 'public:' + total.id + ':quantity')!
+      for (const value of ['', '2']) {
+        await act(async () => { qty.value = value; qty.dispatchEvent(new Event('input', { bubbles: true })) })
+      }
+      await aiClick(mounted.container, 'Recalculate AI prices')
+      const after = await aiStored(mounted.storage)
+      expect(after.jobberQuoteLines.at(-1)).toMatchObject({ id: total.id, quantity: '2', unitPrice: new Decimal(total.unitPrice).div(2).toFixed(2) })
+      expect(after.aiAppliedRows?.lineIds).not.toContain(total.id)
+      expect(window.confirm).toHaveBeenCalledOnce()
+    } finally { await mounted.cleanup(); globalThis.fetch = originalFetch }
+  })
+
+  it('keeps a hidden former Total out of the allocation for the new visible Total', async () => {
+    const originalFetch = globalThis.fetch
+    const area = { id: 'bedroom', scope: 'interior' as const, name: 'Bedroom', active: true, position: 0 }
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true, data: {
+      runId: '00000000-0000-4000-8000-000000000001', draft: { ...aiDraft, areas: [area] },
+    } }) })
+    const mounted = await mountQuoteForm({ areas: [area] })
+    try {
+      await aiGenerate(mounted.container)
+      await aiClick(mounted.container, 'Apply to quote')
+      const first = await aiStored(mounted.storage)
+      const oldTotal = first.jobberQuoteLines.at(-1)!
+      const visible = findElement(mounted.container, 'input', field => field.getAttribute('data-error-key') === 'public:' + oldTotal.id + ':clientVisible')!
+      await act(async () => { visible.checked = false; visible.dispatchEvent(new Event('change', { bubbles: true })) })
+      await aiGenerate(mounted.container)
+      await chooseReplace(mounted.container)
+      await aiClick(mounted.container, 'Apply to quote')
+      await aiClick(mounted.container, 'Recalculate AI prices')
+      const second = await aiStored(mounted.storage)
+      expect(second.jobberQuoteLines.at(-1)).toMatchObject({ name: 'Total', clientVisible: true, unitPrice: oldTotal.unitPrice })
+      expect(second.jobberQuoteLines.find(row => row.id === oldTotal.id)).toEqual({ ...oldTotal, clientVisible: false })
+      expect(second.aiLineMeta?.[oldTotal.id]).toBeUndefined()
+    } finally { await mounted.cleanup(); globalThis.fetch = originalFetch }
+  })
+
+  it.each(['777', '-50', '+50', '0.00'])('keeps a manually entered Total of %s on recalculation, replacement and draft restore', async manual => {
+    const originalFetch = globalThis.fetch
+    const area = { id: 'bedroom', scope: 'interior' as const, name: 'Bedroom', active: true, position: 0 }
+    vi.mocked(createQuote).mockReset().mockResolvedValue({ ok: false, error: 'Hold for inspection' })
+    const draft = { ...aiDraft, workItems: [{ ...aiDraft.workItems[0],
+      product: { ...aiDraft.workItems[0].product, id: '00000000-0000-4000-8000-000000000002' },
+    }] }
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true, data: {
+      runId: '00000000-0000-4000-8000-000000000001', draft: { ...draft, areas: [area] },
+    } }) })
+    const storage = new MemoryStorage()
+    let mounted = await mountQuoteForm({ areas: [area], storage })
+    try {
+      await aiGenerate(mounted.container)
+      await aiClick(mounted.container, 'Apply to quote')
+      const first = await aiStored(storage)
+      const total = first.jobberQuoteLines.at(-1)!
+      const price = findElement(mounted.container, 'input', field => field.getAttribute('data-error-key') === 'public:' + total.id + ':unitPrice')!
+      await act(async () => { price.value = manual; price.dispatchEvent(new Event('input', { bubbles: true })) })
+      const before = await aiStored(mounted.storage)
+      expect(before.jobberQuoteLines.at(-1)?.unitPrice).toBe(manual)
+      expect(before.aiAppliedRows?.lineIds).not.toContain(total.id)
+      await aiClick(mounted.container, 'Recalculate AI prices')
+      expect((await aiStored(mounted.storage)).jobberQuoteLines).toEqual(before.jobberQuoteLines)
+      expect(mounted.container.textContent).toContain('Manual Total kept.')
+      expect(window.confirm).not.toHaveBeenCalled()
+      await mounted.cleanup()
+      mounted = await mountQuoteForm({ areas: [area], storage })
+      await aiClick(mounted.container, 'Restore Draft')
+      vi.mocked(createArea).mockReset().mockResolvedValue({ ok: true, data: { id: 'hall', name: 'Hallway', scope: 'interior', active: true, position: 1 } })
+      globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true, data: {
+        runId: '00000000-0000-4000-8000-000000000002', draft,
+      } }) })
+      await aiGenerate(mounted.container)
+      await chooseReplace(mounted.container)
+      await aiClick(mounted.container, 'Apply to quote')
+      expect(window.confirm).not.toHaveBeenCalled()
+      expect(createArea).toHaveBeenCalledOnce()
+      const reapplied = await aiStored(storage)
+      expect(reapplied.jobberQuoteLines.filter(line => line.name === 'Total')).toEqual([before.jobberQuoteLines.at(-1)])
+      expect(reapplied.aiDraftRunId).not.toBe(before.aiDraftRunId)
+      await aiClick(mounted.container, 'Recalculate AI prices')
+      expect((await aiStored(storage)).jobberQuoteLines.at(-1)).toEqual(before.jobberQuoteLines.at(-1))
+      await aiClick(mounted.container, 'Save')
+      expect(createQuote).toHaveBeenCalledWith(expect.objectContaining({ jobberQuoteLines: expect.arrayContaining([
+        expect.objectContaining({ name: 'Total', manualUnitPrice: true, unitPrice: new Decimal(manual).toNumber() }),
+      ]) }))
+    } finally { await mounted.cleanup(); globalThis.fetch = originalFetch }
+  })
+
+  it.each(['edit', 'discard'])('blocks duplicate Apply and save and ignores late area creation after %s', async action => {
+    const originalFetch = globalThis.fetch
+    vi.mocked(createQuote).mockClear()
+    vi.mocked(updateQuote).mockClear()
+    let release!: (value: Awaited<ReturnType<typeof createArea>>) => void
+    vi.mocked(createArea).mockReset().mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true, data: {
+      runId: '00000000-0000-4000-8000-000000000001', draft: { ...aiDraft, areas: [aiDraft.areas[0]] },
+    } }) })
+    const mounted = await mountQuoteForm()
+    try {
+      await aiGenerate(mounted.container)
+      const apply = findButton(mounted.container, 'Apply to quote')!
+      await act(async () => { for (let i = 0; i < 2; i++) apply.dispatchEvent(new Event('click', { bubbles: true })) })
+      expect(createArea).toHaveBeenCalledTimes(1)
+      expect(findButton(mounted.container, 'Save quote')?.disabled).toBe(true)
+      if (action === 'edit') {
+        const field = findWorkspace(mounted.container, 'details')!.querySelectorAll('input')[0]
+        await act(async () => { field.value = 'Changed'; field.dispatchEvent(new Event('input', { bubbles: true })) })
+      } else await aiClick(mounted.container, 'Discard')
+      await act(async () => release({ ok: true, data: { id: 'area', name: 'Bedroom', scope: 'interior', active: true, position: 0 } }))
+      const after = await aiStored(mounted.storage)
+      if (action === 'edit') {
+        expect(after.customerName).toBe('Changed')
+        expect(after.materials).toEqual([])
+        expect(after.aiDraftRunId).toBeNull()
+        expect(mounted.container.textContent).toContain('Quote changed')
+      } else expect(after).toBeNull()
+      expect(createQuote).not.toHaveBeenCalled()
+      expect(updateQuote).not.toHaveBeenCalled()
+      expect(mounted.container.textContent).not.toContain('AI draft applied -')
+    } finally { await mounted.cleanup(); globalThis.fetch = originalFetch }
+  })
+
   it.each(['interior', 'roof'] as const)('allocates AI Total using displayed per-area %s picks on apply and recalculate', async scope => {
     const originalFetch = globalThis.fetch
     const selectedMin = scope === 'roof' ? 1 : 3
@@ -383,6 +632,45 @@ describe('quote workspace structure', () => {
       await act(async () => findButton(mounted.container, 'Save quote')!.dispatchEvent(new Event('click', { bubbles: true })))
       const saved = vi.mocked(createQuote).mock.calls[0][0] as ReturnType<typeof buildQuoteSavePayload>
       expect(saved.jobberQuoteLines.at(-1)?.unitPrice).toBeGreaterThan(0)
+    } finally { await mounted.cleanup(); globalThis.fetch = originalFetch }
+  })
+
+  it('keeps manual option prices and typed descriptions while recalculating untouched amounts', async () => {
+    const originalFetch = globalThis.fetch
+    const area = { id: 'bedroom', scope: 'interior' as const, name: 'Bedroom', active: true, position: 0 }
+    const optional = { id: 'opt', name: 'Trim', description: 'Original trim', areaName: 'Bedroom', rationale: '' }
+    const optionWork = { ...aiDraft.workItems[0], id: 'opt-work', optionalItemId: optional.id }
+    const draft = { ...aiDraft, areas: [area], optionalItems: [optional], workItems: [...aiDraft.workItems, optionWork] }
+    globalThis.fetch = vi.fn().mockImplementation(async () => ({ ok: true, status: 200, json: async () => ({ ok: true, data: {
+      runId: '00000000-0000-4000-8000-000000000001', draft,
+    } }) }))
+    const mounted = await mountQuoteForm({ areas: [area] })
+    try {
+      const { container, storage } = mounted
+      await aiGenerate(container)
+      await aiClick(container, 'Apply to quote')
+      const [text, option, total] = (await aiStored(storage)).jobberQuoteLines
+      const original = '  Keep line 1.\n\n    Line 2.  '
+      const edit = async (id: string, field: 'description' | 'unitPrice', value: string) => {
+        const input = findElement(container, field === 'description' ? 'textarea' : 'input',
+          el => el.getAttribute('data-error-key') === 'public:' + id + ':' + field)!
+        await act(async () => { input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })) })
+      }
+      await edit(text.id, 'description', original)
+      await edit(total.id, 'description', original)
+      await edit(option.id, 'unitPrice', '321.40')
+      await aiClick(container, 'Recalculate AI prices')
+      expect((await aiStored(storage)).jobberQuoteLines[1].unitPrice).toBe('321.40')
+      draft.workItems = [{ ...aiDraft.workItems[0], workingDays: '7' }, optionWork]
+      await aiGenerate(container)
+      await chooseReplace(container)
+      await aiClick(container, 'Apply to quote')
+      const reapplied = await aiStored(storage)
+      expect(reapplied.jobberQuoteLines).toHaveLength(3)
+      expect(reapplied.jobberQuoteLines[0]).toMatchObject({ id: text.id, description: original })
+      expect(reapplied.jobberQuoteLines[1]).toMatchObject({ id: option.id, unitPrice: '321.40', description: optional.description })
+      expect(reapplied.jobberQuoteLines[2]).toMatchObject({ id: total.id, description: original })
+      expect(new Decimal(reapplied.jobberQuoteLines[2].unitPrice).gt(total.unitPrice)).toBe(true)
     } finally { await mounted.cleanup(); globalThis.fetch = originalFetch }
   })
 
@@ -427,6 +715,7 @@ describe('quote workspace structure', () => {
       await act(async () => findButton(mounted.container, 'Recalculate AI prices')!.dispatchEvent(new Event('click', { bubbles: true })))
       await act(async () => window.dispatchEvent(new Event('pagehide')))
       const recalculated = readDraft()
+      expect(recalculated.aiAppliedRows?.optionLinks).toEqual([])
       const newSubtotal = calculateQuoteOptionTotals(recalculated.options, DEFAULT_PRICING_SETTINGS)[option.id].subtotal.toFixed(2)
       expect(new Decimal(newSubtotal).gt(subtotal)).toBe(true)
       expect(recalculated.jobberQuoteLines[1].unitPrice).toBe(newSubtotal)
@@ -441,6 +730,43 @@ describe('quote workspace structure', () => {
       expect(deleted.jobberQuoteLines[1].unitPrice).toBe(newSubtotal)
       expect(deleted.jobberQuoteLines[2].unitPrice).toBe('175.50')
       expect(deleted.jobberQuoteLines.at(-1)?.unitPrice).toBe(stored.jobberQuoteLines.at(-1)?.unitPrice)
+    } finally { await mounted.cleanup(); globalThis.fetch = originalFetch }
+  })
+
+  it.each(['saved', 'before apply'] as const)('protects manual Total and option prices on the first AI apply (%s)', async source => {
+    const originalFetch = globalThis.fetch
+    const option = createOptionRecord('trim-opt', 'Trim', 0)
+    option.items = [{ id: 'old-paint', optionId: option.id, productId: null, productNameSnapshot: 'Trim paint',
+      marketPriceSnapshot: '100', actualPriceSnapshot: '90', quantity: '1', workingDays: '2', labourPerDay: '1',
+      areaId: null, areaNameSnapshot: null, areaScopeSnapshot: null, isCustom: true, position: 0 }]
+    const saved = source === 'saved'
+    const initialQuote = createQuoteRecord({ options: [option], jobberQuoteLines: ['Total', 'Trim'].map((name, position) => ({
+      id: name, quoteId: 'quote-workspace-1', kind: 'line_item', name, description: '  Do not rewrite.\n  ' + name,
+      quantity: '1', unitPrice: saved ? '150.00' : '0.00', manualUnitPrice: saved, totalPrice: null, taxable: true,
+      clientVisible: true, jobberLineItemId: null, linkedProductOrServiceId: null, position, createdAt: '', updatedAt: '',
+    })) })
+    const area = { id: 'bedroom', scope: 'interior' as const, name: 'Bedroom', active: true, position: 0 }
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true, data: {
+      runId: '00000000-0000-4000-8000-000000000001', draft: { ...aiDraft, areas: [area] },
+    } }) })
+    const mounted = await mountQuoteForm({ initialQuote, areas: [area] })
+    try {
+      const { container, storage } = mounted
+      if (!saved) for (const name of ['Total', 'Trim']) {
+        const price = findElement(container, 'input', field => field.getAttribute('data-error-key') === 'public:' + name + ':unitPrice')!
+        await act(async () => { price.value = '150.00'; price.dispatchEvent(new Event('input', { bubbles: true })) })
+      }
+      await aiGenerate(container)
+      await aiClick(container, 'Apply to quote')
+      await aiClick(container, 'Recalculate AI prices')
+      expect(window.confirm).not.toHaveBeenCalled()
+      await act(async () => window.dispatchEvent(new Event('pagehide')))
+      const restored = JSON.parse(storage.getItem(getQuoteDraftStorageKey('user-a', initialQuote.id))!) as ReturnType<typeof createEmptyQuoteFormDraft>
+      for (const line of initialQuote.jobberQuoteLines) {
+        expect(restored.jobberQuoteLines.find(row => row.id === line.id)).toMatchObject({
+          unitPrice: '150.00', description: line.description, manualUnitPrice: true,
+        })
+      }
     } finally { await mounted.cleanup(); globalThis.fetch = originalFetch }
   })
 
@@ -633,7 +959,7 @@ describe('quote workspace structure', () => {
       expect(stored.jobberQuoteLines[1].description).toBe('Saved wording')
       expect(Object.keys(stored.aiLineMeta).sort()).toEqual([stored.jobberQuoteLines[0].id, stored.jobberQuoteLines[2].id].sort())
       expect(stored.aiLineMeta[stored.jobberQuoteLines[0].id]).toEqual({ priceSource: 'none', priceWeight: 0, catalogUnitPrice: null })
-      expect(mounted.container.textContent).toContain('Removed 1 duplicate line.')
+      expect(mounted.container.textContent).toContain('Skipped 1 duplicate line.')
       expect(mounted.container.textContent).not.toContain('Basic template not found.')
     } finally { await mounted.cleanup(); globalThis.fetch = originalFetch }
   })

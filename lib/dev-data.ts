@@ -1,4 +1,5 @@
 import Decimal from 'decimal.js'
+import { publicLineTotal } from '@/lib/public-line-money'
 import type { PaintComparison, PaintComparisonWritePolicy, TimberRole } from './paint-comparison-types'
 import { calculatePaintComparison, reconcilePaintComparison } from './quote-paint-comparison'
 
@@ -6,10 +7,10 @@ import {
   DEFAULT_PRICING_SETTINGS,
   calculateAllFormulas,
   calculateFinal,
-  calculateRoofSubtotal,
   calculateSubtotal,
   type PricingSettings,
 } from './calculator'
+import { calculateAreaSubtotalFromInputItems, calculateSavedMainPayable, getAreaFormulaSelections } from '@/lib/quote-calculation-totals'
 import { calculateDisplayLabourTotals, calculateFormulaLabourDays, calculateLabourTotals } from './quote-labour'
 import { DULUX_PAINT_PRODUCTS } from './products/dulux-paints'
 import { normalizeInventoryItem, type InventoryItemRecord, type InventoryStatus } from './inventory/types'
@@ -117,6 +118,7 @@ export interface QuoteRecord {
   workType: string | null
   workingDays: string
   labourPerDay: string
+  legacyDailyCrew?: string
   formula1Total: string
   formula2Total: string
   formula3Total: string
@@ -230,6 +232,7 @@ export interface QuotePriceRevisionRecord {
 export type JobberSyncStatus = 'not_synced' | 'synced' | 'failed'
 
 export interface JobberQuoteLineRecord {
+  manualUnitPrice?: boolean
   optional?: boolean | null
   recommended?: boolean | null
   selected?: boolean | null
@@ -289,66 +292,6 @@ function money(value: Decimal | number | string): string {
 
 function optionalPublicMoney(value: Decimal | number | string | undefined): string | null {
   return value === undefined ? null : money(value)
-}
-
-type FormulaSelection = {
-  selectedMin: 1 | 2 | 3 | 4 | 5
-  selectedMax: 1 | 2 | 3 | 4 | 5
-}
-
-type AreaFormulaInput = Pick<QuoteInput, 'selectedMin' | 'selectedMax' | 'areaFormulaSelections' | 'items'>
-
-function getAreaFormulaSelections(input: AreaFormulaInput): { interior: FormulaSelection; exterior: FormulaSelection; roof: FormulaSelection } {
-  const fallback = { selectedMin: input.selectedMin, selectedMax: input.selectedMax }
-  return {
-    interior: input.areaFormulaSelections?.interior ?? fallback,
-    exterior: input.areaFormulaSelections?.exterior ?? fallback,
-    roof: input.areaFormulaSelections?.roof ?? fallback,
-  }
-}
-
-function calculateAreaSubtotalFromInputItems(
-  items: QuoteInput['items'],
-  selection: FormulaSelection,
-  scope: 'interior' | 'exterior' | 'roof',
-  settings: PricingSettings
-): Decimal {
-  const scopedItems = items.filter((item) => item.areaScopeSnapshot === scope)
-  const labour = calculateLabourTotals(scopedItems)
-  const materialMarket = scopedItems.reduce(
-    (total, item) => total.add(new Decimal(item.marketPriceSnapshot).mul(item.quantity)),
-    new Decimal(0)
-  )
-  const materialActual = scopedItems.reduce(
-    (total, item) => total.add(new Decimal(item.actualPriceSnapshot).mul(item.quantity)),
-    new Decimal(0)
-  )
-  if (scope === 'roof') {
-    return calculateRoofSubtotal({ labourDays: labour.labourDays, materialMarket, materialActual }, settings, selection.selectedMin, selection.selectedMax)
-  }
-
-  const formulaResults = calculateAllFormulas(
-    {
-      workingDays: labour.labourDays,
-      labourPerDay: 1,
-      materialMarket,
-      materialActual,
-    },
-    settings
-  )
-  return calculateSubtotal(formulaResults, selection.selectedMin, selection.selectedMax)
-}
-
-function calculateMainQuoteSubtotal(input: AreaFormulaInput, formulaResults: ReturnType<typeof calculateAllFormulas>, settings: PricingSettings): Decimal {
-  const selections = getAreaFormulaSelections(input)
-  const hasAssignedAreaRows = input.items.some((item) =>
-    item.areaScopeSnapshot === 'interior' || item.areaScopeSnapshot === 'exterior' || item.areaScopeSnapshot === 'roof'
-  )
-  if (!hasAssignedAreaRows) return calculateSubtotal(formulaResults, input.selectedMin, input.selectedMax)
-
-  return calculateAreaSubtotalFromInputItems(input.items, selections.interior, 'interior', settings)
-    .add(calculateAreaSubtotalFromInputItems(input.items, selections.exterior, 'exterior', settings))
-    .add(calculateAreaSubtotalFromInputItems(input.items, selections.roof, 'roof', settings))
 }
 
 function searchTokens(query: string): string[] {
@@ -983,14 +926,13 @@ function buildDevQuoteRecord(id: string, createdAt: string, input: DevQuoteInput
     {
       workingDays: calculateFormulaLabourDays(input.workingDays, input.labourPerDay, input.items),
       labourPerDay: 1,
-      materialMarket: input.materialMarket,
-      materialActual: input.materialActual,
+      materialMarket: new Decimal(input.materialMarket).toDecimalPlaces(2),
+      materialActual: new Decimal(input.materialActual).toDecimalPlaces(2),
     },
     settings
   )
   const areaFormulaSelections = getAreaFormulaSelections(input)
-  const subtotal = calculateMainQuoteSubtotal(input, formulaResults, settings)
-  const finalTotal = calculateFinal(subtotal)
+  const { subtotal, finalTotal } = calculateSavedMainPayable(input, formulaResults, settings)
 
   return {
     paintComparisons: input.paintComparisons ?? [],
@@ -1012,6 +954,7 @@ function buildDevQuoteRecord(id: string, createdAt: string, input: DevQuoteInput
     workType: input.workType?.trim() || null,
     workingDays: money(displayLabour.workingDays),
     labourPerDay: money(displayLabour.labourPerDay),
+    legacyDailyCrew: displayLabour.legacyDailyCrew?.toFixed(2),
     formula1Total: money(formulaResults[0].total),
     formula2Total: money(formulaResults[1].total),
     formula3Total: money(formulaResults[2].total),
@@ -1086,9 +1029,7 @@ function calculateDevJobberLinesTotal(lines: JobberQuoteLineInput[]): Decimal | 
 
   return lines.reduce((total, line) => {
     if (!line.clientVisible || (line.optional === true && line.selected !== true)) return total
-    const lineTotal = line.totalPrice === undefined && line.quantity !== undefined && line.unitPrice !== undefined
-      ? new Decimal(line.quantity).mul(line.unitPrice)
-      : line.totalPrice
+    const lineTotal = publicLineTotal(line)
     return lineTotal === undefined ? total : total.add(lineTotal)
   }, new Decimal(0))
 }
@@ -1130,9 +1071,7 @@ function buildDevJobberQuoteLineRecord(
   position: number
 ): JobberQuoteLineRecord {
   const now = new Date().toISOString()
-  const totalPrice = line.totalPrice === undefined && line.quantity !== undefined && line.unitPrice !== undefined
-    ? new Decimal(line.quantity).mul(line.unitPrice)
-    : line.totalPrice
+  const totalPrice = publicLineTotal(line)
 
   return {
     optional: line.optional ?? (line.jobberLineItemId ? null : false),
@@ -1145,7 +1084,8 @@ function buildDevJobberQuoteLineRecord(
     quoteId,
     kind: line.kind,
     name: line.name.trim(),
-    description: line.description?.trim() || null,
+    description: line.description || null,
+    manualUnitPrice: line.manualUnitPrice,
     quantity: optionalPublicMoney(line.quantity),
     unitPrice: optionalPublicMoney(line.unitPrice),
     totalPrice: optionalPublicMoney(totalPrice),

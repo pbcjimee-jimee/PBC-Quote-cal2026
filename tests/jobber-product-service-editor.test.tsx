@@ -417,7 +417,7 @@ describe('JobberProductServiceEditor', () => {
   })
 
   it('fills a priced line from a product service without linking an internal id to Jobber', () => {
-    const filled = applyProductServiceToLine(lines[0], {
+    const filled = applyProductServiceToLine({ ...lines[0], manualUnitPrice: true }, {
       id: 'service-1',
       name: 'Ceiling',
       description: 'All interior ceilings',
@@ -442,6 +442,7 @@ describe('JobberProductServiceEditor', () => {
       unitPrice: '14.50',
       taxable: true,
     })
+    expect(filled.manualUnitPrice).not.toBe(true)
     expect(filled.linkedProductOrServiceId).toBeUndefined()
   })
 

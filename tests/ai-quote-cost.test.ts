@@ -37,9 +37,28 @@ describe('estimateCostUsd', () => {
     expect(estimateCostUsd({ ...emptyUsage, [field]: 1_000_000 }, 'claude-sonnet-5-5')).toBe(expected)
   })
 
-  it('uses conservative Opus rates for an unknown model', () => {
+  it.each([
+    ['gpt-6.3-astra', '0.0144'],
+    ['gpt-6.3-astra-2026-12-01', '0.0144'],
+    ['gpt-6.2-sol', '0.0036'],
+    ['gpt-6.2-sol-2026-12-01', '0.0036'],
+  ])('bills ordinary input, output, cache reads and 30 minute writes separately for %s', (model, cost) => {
+    expect(estimateCostUsd({ inputTokens: 1000, outputTokens: 100,
+      cacheReadTokens: 1000, cacheWriteTokens: 200 }, model)).toBe(cost)
+  })
+
+  it.each([
+    ['gpt-6.3-astra', '2.2160', '4.4120'],
+    ['gpt-6.2-sol', '0.5540', '1.1030'],
+  ])('bills the entire %s request at long-context rates only above 272K input, including cache', (model, standard, long) => {
+    const usage = { ...emptyUsage, inputTokens: 272000, outputTokens: 1000 }
+    expect(estimateCostUsd(usage, model)).toBe(standard)
+    expect(estimateCostUsd({ ...usage, cacheReadTokens: 1 }, model)).toBe(long)
+  })
+
+  it('uses conservative Astra rates for an unknown model', () => {
     expect(estimateCostUsd({ inputTokens: 1_000_000, outputTokens: 100_000,
-      cacheReadTokens: 500_000, cacheWriteTokens: 200_000 }, 'unknown-model')).toBe('7.1000')
+      cacheReadTokens: 500_000, cacheWriteTokens: 200_000 }, 'unknown-model')).toBe('26.4000')
   })
 
   it('returns zero with four decimal places for no usage', () => {
