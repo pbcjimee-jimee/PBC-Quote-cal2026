@@ -219,7 +219,8 @@ describe('AI knowledge tab', () => {
     await mount()
     await click('Analyze past quotes')
     expect(mocks.fetch).not.toHaveBeenCalled()
-    expect(container.textContent).toContain('about $1')
+    expect(container.textContent).toContain('Cost depends on token usage.')
+    expect(container.textContent).not.toContain('about $1')
     expect(container.textContent).toContain('up to a few minutes')
     const dialog = Array.from(container.querySelectorAll('div')).find(element => element.getAttribute('role') === 'dialog')
     expect(dialog?.getAttribute('aria-modal')).toBe('true')
@@ -315,7 +316,7 @@ describe('AI knowledge tab', () => {
     await confirmAnalysis()
     expect(container.textContent).not.toContain('secret backend error')
     await click('Try again')
-    expect(container.textContent).toContain('about $1')
+    expect(container.textContent).toContain('Cost depends on token usage.')
     expect(mocks.fetch).toHaveBeenCalledTimes(1)
   })
 

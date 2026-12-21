@@ -4,12 +4,12 @@ import { AUTHENTICATION_REQUIRED_ERROR } from '@/lib/security/auth-policy'
 const mocks = vi.hoisted(() => ({
   budget: vi.fn(), availability: vi.fn(), requireRole: vi.fn(), createClient: vi.fn(), loadKnowledgeSource: vi.fn(),
   loadDraftCatalog: vi.fn(), countRecentRuns: vi.fn(), startRun: vi.fn(), finishRun: vi.fn(),
-  insertKnowledgeDraft: vi.fn(), createAnthropicClient: vi.fn(), runStructuredClaudeRequest: vi.fn(),
+  insertKnowledgeDraft: vi.fn(), createOpenAIClient: vi.fn(), runStructuredOpenAIRequest: vi.fn(),
 }))
 vi.mock('@/lib/ai-quote/budget', () => ({ getAiMonthlyBudgetStatus: mocks.budget }))
 vi.mock('@/lib/ai-quote/config', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/ai-quote/config')>(),
-  getAiQuoteAvailability: mocks.availability, AI_QUOTE_MODELS: { analysis: 'claude-opus-5-5', draft: 'claude-sonnet-5-5' },
+  getAiQuoteAvailability: mocks.availability,
   AI_QUOTE_PROMPT_VERSIONS: { knowledge: 'knowledge-v1' }, AI_QUOTE_LIMITS: { knowledgeBuildsPerDay: 3, knowledgeMaxTokens: 64000 },
 }))
 vi.mock('@/lib/security/require-app-user', () => ({ requireRole: mocks.requireRole }))
@@ -19,14 +19,14 @@ vi.mock('@/lib/ai-quote/runs', () => ({
   countRecentRuns: mocks.countRecentRuns, startRun: mocks.startRun, finishRun: mocks.finishRun,
   insertKnowledgeDraft: mocks.insertKnowledgeDraft,
 }))
-vi.mock('@/lib/ai-quote/anthropic', () => ({
-  createAnthropicClient: mocks.createAnthropicClient, runStructuredClaudeRequest: mocks.runStructuredClaudeRequest,
+vi.mock('@/lib/ai-quote/openai', () => ({
+  createOpenAIClient: mocks.createOpenAIClient, runStructuredOpenAIRequest: mocks.runStructuredOpenAIRequest,
 }))
 
 import { POST, maxDuration } from '@/app/api/ai/knowledge/route'
 
 const supabase = { client: 'session' }
-const client = { client: 'anthropic' }
+const client = { client: 'openai' }
 const usage = { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 }
 const output = { styleGuide: 'Prepare and paint.', pricingGuide: 'Use the stats.', caveats: ['Low sample'] }
 const request = (signal?: AbortSignal, site = 'same-origin') => new Request('https://pbc.example/api/ai/knowledge', {
@@ -44,8 +44,8 @@ beforeEach(() => {
   mocks.startRun.mockResolvedValue('run-1')
   mocks.loadKnowledgeSource.mockResolvedValue({ quotes: [], counts: { quotes: 0, publicLines: 0, items: 0 } })
   mocks.loadDraftCatalog.mockResolvedValue({ productServices: [], products: [] })
-  mocks.createAnthropicClient.mockReturnValue(client)
-  mocks.runStructuredClaudeRequest.mockResolvedValue({ ok: true, data: output, usage, model: 'actual-model' })
+  mocks.createOpenAIClient.mockReturnValue(client)
+  mocks.runStructuredOpenAIRequest.mockResolvedValue({ ok: true, data: output, usage, model: 'actual-model' })
   mocks.insertKnowledgeDraft.mockResolvedValue({ id: 'knowledge-1', version: 2 })
 })
 afterEach(() => vi.restoreAllMocks())
@@ -58,7 +58,7 @@ describe('POST knowledge', () => {
     expect(response.status).toBe(403)
     expect(await response.json()).toMatchObject({ ok: false, error: expect.stringContaining('AI quoting is not enabled for your account.') })
     expect(mocks.createClient).not.toHaveBeenCalled()
-    expect(mocks.runStructuredClaudeRequest).not.toHaveBeenCalled()
+    expect(mocks.runStructuredOpenAIRequest).not.toHaveBeenCalled()
   })
 
   it('returns 503 before authentication when AI is unavailable', async () => {
@@ -98,8 +98,8 @@ describe('POST knowledge', () => {
     const response = await POST(req)
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ ok: true, data: { knowledgeId: 'knowledge-1', version: 2, runId: 'run-1' } })
-    expect(mocks.startRun).toHaveBeenCalledWith(supabase, { kind: 'knowledge_build', promptVersion: 'knowledge-v1', model: 'claude-opus-5-5' })
-    expect(mocks.runStructuredClaudeRequest).toHaveBeenCalledWith(client, expect.objectContaining({ model: 'claude-opus-5-5', maxTokens: 64000, signal: req.signal }))
+    expect(mocks.startRun).toHaveBeenCalledWith(supabase, { kind: 'knowledge_build', promptVersion: 'knowledge-v1', model: 'gpt-6.3-astra' })
+    expect(mocks.runStructuredOpenAIRequest).toHaveBeenCalledWith(client, expect.objectContaining({ model: 'gpt-6.3-astra', maxTokens: 64000, signal: req.signal }))
     expect(mocks.insertKnowledgeDraft).toHaveBeenCalledWith(supabase, expect.objectContaining({ runId: 'run-1', styleGuide: output.styleGuide, pricingGuide: output.pricingGuide, sourceCounts: { quotes: 0, publicLines: 0, items: 0 } }))
     expect(mocks.finishRun).toHaveBeenCalledExactlyOnceWith(supabase, 'run-1', expect.objectContaining({ status: 'succeeded', output, usage, model: 'actual-model' }))
   })
@@ -109,7 +109,7 @@ describe('POST knowledge', () => {
     ['timeout', 504, 'failed', 'timeout'], ['api_error', 502, 'failed', 'api_error'],
     ['max_tokens', 502, 'failed', 'validation'], ['invalid_output', 502, 'failed', 'validation'],
   ])('finishes %s exactly once and returns %s', async (errorCode, status, runStatus, storedCode) => {
-    mocks.runStructuredClaudeRequest.mockResolvedValue({ ok: false, errorCode, usage, model: 'actual-model' })
+    mocks.runStructuredOpenAIRequest.mockResolvedValue({ ok: false, errorCode, usage, model: 'actual-model' })
     const response = await POST(request())
     expect(response.status).toBe(status)
     expect(await response.json()).toMatchObject({ ok: false, error: expect.stringContaining('(Ref:') })
@@ -117,7 +117,7 @@ describe('POST knowledge', () => {
     expect(mocks.finishRun).toHaveBeenCalledExactlyOnceWith(supabase, 'run-1', expect.objectContaining({ status: runStatus, errorCode: storedCode, usage, model: 'actual-model' }))
   })
 
-  it.each(['loadKnowledgeSource', 'loadDraftCatalog', 'runStructuredClaudeRequest', 'insertKnowledgeDraft'] as const)('finishes thrown %s errors without leaking details', async stage => {
+  it.each(['loadKnowledgeSource', 'loadDraftCatalog', 'runStructuredOpenAIRequest', 'insertKnowledgeDraft'] as const)('finishes thrown %s errors without leaking details', async stage => {
     mocks[stage].mockRejectedValue(new Error('secret token customer@example.com'))
     const response = await POST(request())
     expect(response.status).toBe(502)
@@ -140,7 +140,7 @@ describe('POST knowledge', () => {
 
   it('marks an aborted request failed even if the model returns success', async () => {
     const controller = new AbortController()
-    mocks.runStructuredClaudeRequest.mockImplementation(async () => {
+    mocks.runStructuredOpenAIRequest.mockImplementation(async () => {
       controller.abort()
       return { ok: true, data: output, usage, model: 'actual-model' }
     })
@@ -166,7 +166,7 @@ describe('POST knowledge', () => {
     expect(await response.json()).toMatchObject({ ok: false, error: expect.stringContaining('Monthly AI budget reached ($30.01 of $30.00). Change it in Settings > AI.') })
     expect(mocks.budget).toHaveBeenCalledWith(supabase)
     expect(mocks.startRun).not.toHaveBeenCalled()
-    expect(mocks.runStructuredClaudeRequest).not.toHaveBeenCalled()
+    expect(mocks.runStructuredOpenAIRequest).not.toHaveBeenCalled()
   })
 
   it('exports a 300 second maximum duration', () => expect(maxDuration).toBe(300))

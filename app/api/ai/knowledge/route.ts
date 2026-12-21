@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getAiMonthlyBudgetStatus } from '@/lib/ai-quote/budget'
 import { safeErrorMessage } from '@/lib/actions/action-error'
-import { createAnthropicClient, runStructuredClaudeRequest } from '@/lib/ai-quote/anthropic'
+import { createOpenAIClient, runStructuredOpenAIRequest } from '@/lib/ai-quote/openai'
 import { AI_QUOTE_LIMITS, AI_QUOTE_MODELS, AI_QUOTE_PROMPT_VERSIONS, getAiQuoteAvailability } from '@/lib/ai-quote/config'
 import { loadDraftCatalog, loadKnowledgeSource } from '@/lib/ai-quote/data'
 import { buildKnowledgePrompt, knowledgeOutputSchema } from '@/lib/ai-quote/knowledge-prompt'
@@ -52,7 +52,7 @@ export async function POST(request: Request) {
       const stats = buildKnowledgeStats(source.quotes)
       const prompt = buildKnowledgePrompt({ stats, quotes: source.quotes, catalog })
       request.signal.throwIfAborted()
-      const result = await runStructuredClaudeRequest(createAnthropicClient(), {
+      const result = await runStructuredOpenAIRequest(createOpenAIClient(), {
         ...prompt, model: AI_QUOTE_MODELS.analysis, schema: knowledgeOutputSchema, maxTokens: AI_QUOTE_LIMITS.knowledgeMaxTokens, signal: request.signal,
       })
       outcome = { ...outcome, model: result.model ?? AI_QUOTE_MODELS.analysis, usage: result.usage ?? undefined }

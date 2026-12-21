@@ -1,5 +1,6 @@
 import 'server-only'
 import { isDevNoAuthMode } from '@/lib/actions/types'
+import { AI_EVAL_MODELS } from '@/lib/ai-quote/models'
 
 export const AI_QUOTE_ALLOWED_EMAILS = ['jimee@paintbuddyco.com.au'] as const
 
@@ -7,7 +8,7 @@ export function isAiQuoteUserAllowed(email: string | null | undefined): boolean 
   return AI_QUOTE_ALLOWED_EMAILS.some(allowed => allowed === email?.trim().toLowerCase())
 }
 
-export const AI_QUOTE_MODELS = { analysis: 'claude-opus-5-5', draft: 'claude-sonnet-5-5' } as const
+export const AI_QUOTE_MODELS = { analysis: AI_EVAL_MODELS.astra, draft: AI_EVAL_MODELS.astra } as const
 
 export const AI_QUOTE_PROMPT_VERSIONS = {
   draft: 'quote-draft-v5',
@@ -55,7 +56,7 @@ export function getAiQuoteAvailability(
 ): AiQuoteAvailability {
   const reason = env.VERCEL_ENV === 'preview' ? 'preview'
     : devNoAuth ? 'dev_no_auth'
-    : !env.ANTHROPIC_API_KEY ? 'missing_key'
+    : !env.OPENAI_API_KEY?.trim() ? 'missing_key'
     : null
 
   return reason ? { enabled: false, reason, message: AI_QUOTE_DISABLED_MESSAGES[reason] } : { enabled: true }

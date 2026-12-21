@@ -6,12 +6,13 @@ describe('eval memo', () => {
     const quote = { workType: 'Interior', areas: [{ scope: 'interior' as const, name: 'Bedroom', quantity: '987.65' }],
       publicLines: [{ name: 'Walls', description: 'Prepare and paint', unitPrice: '1234.56', productName: 'SECRET PAINT' }],
       workingDays: '43.21', labourPerDay: '9.87', finalTotal: '54321.23', formulaSelections: ['SECRET FORMULA'] }
-    const prompt = JSON.stringify(buildEvalMemoPrompt(quote as unknown as Parameters<typeof buildEvalMemoPrompt>[0]))
+    const request = buildEvalMemoPrompt(quote as unknown as Parameters<typeof buildEvalMemoPrompt>[0])
+    expect(request.system).toEqual([expect.stringContaining('eval-memo-v1')])
+    const prompt = JSON.stringify(request)
     for (const forbidden of ['987.65', '1234.56', 'SECRET PAINT', '43.21', '9.87', '54321.23', 'SECRET FORMULA']) {
       expect(prompt).not.toContain(forbidden)
     }
     expect(prompt).toContain('Bedroom')
-    expect(prompt).toContain('eval-memo-v1')
     expect(prompt).toContain('300')
     expect(prompt).toContain('1,200')
   })

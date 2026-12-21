@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { listEvalCases, proposeEvalSet, removeEvalCase, updateEvalCaseMemo, type AiEvalCaseRecord } from '@/lib/actions/ai-quote'
 import type { AiQuoteAvailability } from '@/lib/ai-quote/config'
 import { summarizeEvalMetrics, type AiDraftComparison } from '@/lib/ai-quote/eval-metrics'
+import { AI_EVAL_MODELS, getAiEvalModelKey } from '@/lib/ai-quote/models'
 
 interface AiEvalSectionProps {
   hasActiveGuide: boolean
@@ -15,13 +16,12 @@ type Sample = Omit<AiEvalCaseRecord, 'id'> & { id: string | null }
 type Batch = 'notes' | 'comparison'
 const SET_LABEL = 'Accuracy check'
 const LEAK_LABELS: Record<string, string> = { price: 'price', days_or_litres: 'days or litres', product: 'a product name' }
-const MODELS = {
-  sonnet: { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', cost: '$2.5' },
-  opus: { id: 'claude-opus-5-5', label: 'Opus 5.5', cost: '$9-10' },
-} as const
+const MODEL_LABELS = { astra: 'GPT-6.3 Astra High', sol: 'GPT-6.2 Sol High' } as const
 
 function modelLabel(model: string | null) {
-  return model === MODELS.sonnet.id ? 'Sonnet' : model === MODELS.opus.id ? 'Opus' : 'Unknown'
+  const key = getAiEvalModelKey(model)
+  if (key) return MODEL_LABELS[key]
+  return model === 'claude-sonnet-5-5' ? 'Sonnet' : model === 'claude-opus-5-5' ? 'Opus' : 'Unknown'
 }
 
 class LimitError extends Error {}
@@ -39,7 +39,7 @@ async function postEval<T>(path: string, body: unknown, signal: AbortSignal): Pr
 
 export default function AiEvalSection({ hasActiveGuide, aiAvailability }: AiEvalSectionProps) {
   const [samples, setSamples] = useState<Sample[]>([])
-  const [model, setModel] = useState<keyof typeof MODELS>('sonnet')
+  const [model, setModel] = useState<keyof typeof AI_EVAL_MODELS>('astra')
   const [busy, setBusy] = useState<{ message: string; cancelable: boolean } | null>(null)
   const [confirmation, setConfirmation] = useState<Batch | null>(null)
   const [editing, setEditing] = useState<{ quoteId: string; memo: string } | null>(null)
@@ -56,9 +56,8 @@ export default function AiEvalSection({ hasActiveGuide, aiAvailability }: AiEval
   const enabled = hasActiveGuide && aiAvailability.enabled
   const disabled = !enabled || busy !== null
   const pendingNotes = samples.filter(sample => !sample.memo.trim())
-  const selectedModel = MODELS[model]
   const pendingComparisons = samples.filter(sample => sample.id && sample.memo.trim()
-    && (sample.lastMetrics === null || sample.lastModel !== selectedModel.id))
+    && (sample.lastMetrics === null || getAiEvalModelKey(sample.lastModel) !== model))
   const results = samples.filter(sample => sample.lastMetrics)
   const resultModels = [...new Set(results.map(sample => modelLabel(sample.lastModel)))].join(', ')
   const summary = results.length ? summarizeEvalMetrics(results.map(sample => sample.lastMetrics!)) : null
@@ -159,7 +158,7 @@ export default function AiEvalSection({ hasActiveGuide, aiAvailability }: AiEval
         } else {
           const data = await postEval<{ runId: string; metrics: AiDraftComparison }>('/api/ai/eval/run', { caseId: sample.id, model }, controller.signal)
           if (disposedRef.current || controller.signal.aborted) return
-          setSamples(current => current.map(record => record.quoteId === sample.quoteId ? { ...record, lastMetrics: data.metrics, lastModel: selectedModel.id } : record))
+          setSamples(current => current.map(record => record.quoteId === sample.quoteId ? { ...record, lastMetrics: data.metrics, lastModel: AI_EVAL_MODELS[model] } : record))
         }
       }
       setNotice(kind === 'notes' ? 'Sample notes are ready; review them before comparing.' : 'Comparison complete.')
@@ -236,8 +235,11 @@ export default function AiEvalSection({ hasActiveGuide, aiAvailability }: AiEval
         <h3 id={`${prefix}-compare`} className="pbc-paneltitle">3. Compare</h3>
         <div className="pbc-field max-w-xs"><label className="pbc-field__label" htmlFor={`${prefix}-model`}>Model</label>
           <select id={`${prefix}-model`} className="pbc-input" value={model} disabled={disabled || editing !== null}
-            onChange={event => setModel(event.target.value === 'opus' ? 'opus' : 'sonnet')}>
-            <option value="sonnet">Sonnet 5.5 (default)</option><option value="opus">Opus 5.5</option>
+            onChange={event => {
+              const value = event.target.value
+              if (value === 'astra' || value === 'sol') setModel(value)
+            }}>
+            <option value="astra">{MODEL_LABELS.astra} (default)</option><option value="sol">{MODEL_LABELS.sol}</option>
           </select></div>
         <button type="button" className="pbc-btn pbc-btn--primary" disabled={disabled || !pendingComparisons.length || editing !== null}
           onClick={event => confirm('comparison', event.currentTarget)}>Run comparison</button>
@@ -269,8 +271,8 @@ export default function AiEvalSection({ hasActiveGuide, aiAvailability }: AiEval
       }}>
       <h2 id={`${prefix}-confirm`}>{confirmation === 'notes' ? 'Write sample notes?' : 'Run the comparison?'}</h2>
       <p id={`${prefix}-cost`}>{confirmation === 'notes'
-        ? 'AI will write notes one quote at a time; a set of 20 costs about $1.'
-        : `${selectedModel.label} will compare one quote at a time; a set of 20 costs about ${selectedModel.cost}.`} You can cancel at any time.</p>
+        ? `${MODEL_LABELS.astra} will write notes one quote at a time.`
+        : `${MODEL_LABELS[model]} will compare one quote at a time.`} Cost depends on token usage. You can cancel at any time.</p>
       <div className="pbc-dialog__actions"><button ref={cancelRef} type="button" className="pbc-btn pbc-btn--ghost" onClick={() => setConfirmation(null)}>Cancel</button>
         <button ref={confirmRef} type="button" className="pbc-btn pbc-btn--primary" onClick={() => void runBatch(confirmation)}>{confirmation === 'notes' ? 'Write notes' : 'Start comparison'}</button></div>
     </div></div> : null}

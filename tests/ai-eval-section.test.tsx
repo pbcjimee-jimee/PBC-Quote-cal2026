@@ -104,7 +104,8 @@ describe('Accuracy check section', () => {
     const second = deferred<ReturnType<typeof response>>()
     mocks.fetch.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
     await click('Write notes with AI')
-    expect(container.textContent).toContain('a set of 20 costs about $1.')
+    expect(container.textContent).toContain('Cost depends on token usage.')
+    expect(container.textContent).not.toContain('costs about $')
     expect(mocks.fetch).not.toHaveBeenCalled()
     await click('Write notes')
     expect(mocks.fetch).toHaveBeenCalledTimes(1)
@@ -156,8 +157,9 @@ describe('Accuracy check section', () => {
     await mount()
     await open()
     await click('Run comparison')
-    expect(container.textContent).toContain('Sonnet 5.5')
-    expect(container.textContent).toContain('a set of 20 costs about $2.5')
+    expect(container.textContent).toContain('GPT-6.3 Astra High (default)')
+    expect(container.textContent).toContain('GPT-6.3 Astra High will compare')
+    expect(container.textContent).toContain('Cost depends on token usage.')
     expect(mocks.fetch).not.toHaveBeenCalled()
     await click('Start comparison')
     expect(mocks.fetch).toHaveBeenCalledTimes(1)
@@ -171,57 +173,77 @@ describe('Accuracy check section', () => {
     const headers = Array.from(container.querySelectorAll('th'))
     expect(headers.filter(header => header.getAttribute('scope') === 'col').map(header => header.textContent))
       .toEqual(['Quote', 'Model', 'Total difference %', 'Days difference %', 'Products matched %'])
-    expect(JSON.parse(mocks.fetch.mock.calls[0][1].body)).toEqual({ caseId: 'case-1', model: 'sonnet' })
+    expect(JSON.parse(mocks.fetch.mock.calls[0][1].body)).toEqual({ caseId: 'case-1', model: 'astra' })
     expect(button('Run comparison').disabled).toBe(true)
     expect(headers.some(header => header.getAttribute('scope') === 'row')).toBe(true)
     expect(Array.from(container.querySelectorAll('div')).find(element => element.getAttribute('class') === 'pbc-tablewrap')).toBeDefined()
     expect(container.textContent).toContain('Sample quotes were part of the AI guide statistics, so results may look slightly better than real use.')
   })
 
-  it('re-runs Sonnet results after switching to Opus and skips completed Opus cases', async () => {
+  it('retains historical labels without offering old models for new comparisons', async () => {
     mocks.list.mockResolvedValue({ ok: true, data: [
       { ...record, lastMetrics: metrics, lastModel: 'claude-sonnet-5-5' },
       { ...record, id: 'case-2', quoteId: 'quote-2', lastMetrics: metrics, lastModel: 'claude-opus-5-5' },
-      { ...record, id: 'case-3', quoteId: 'quote-3', memo: '', lastMetrics: null },
     ] })
-    mocks.fetch.mockResolvedValue(response({ runId: 'opus-run', metrics }))
     await mount()
     await open()
     expect(container.textContent).toContain('Sonnet, Opus')
+    expect(Array.from(container.querySelectorAll('option')).map(option => option.value)).toEqual(['astra', 'sol'])
+    expect(button('Run comparison').disabled).toBe(false)
+  })
+
+  it('re-runs Astra results after switching to Sol and skips completed Sol snapshots', async () => {
+    mocks.list.mockResolvedValue({ ok: true, data: [
+      { ...record, lastMetrics: metrics, lastModel: 'gpt-6.3-astra' },
+      { ...record, id: 'case-2', quoteId: 'quote-2', lastMetrics: metrics, lastModel: 'gpt-6.2-sol-2026-12-01' },
+      { ...record, id: 'case-3', quoteId: 'quote-3', memo: '', lastMetrics: null },
+    ] })
+    mocks.fetch.mockResolvedValue(response({ runId: 'sol-run', metrics }))
+    await mount()
+    await open()
+    expect(container.textContent).toContain('GPT-6.3 Astra High, GPT-6.2 Sol High')
     const select = container.querySelectorAll('select')[0]
     expect(select).toBeDefined()
     expect(Array.from(container.querySelectorAll('label')).find(label => label.getAttribute('for') === select.getAttribute('id'))?.textContent).toBe('Model')
     expect(select.options[0].selected).toBe(true)
-    await act(async () => { select.value = 'opus'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+    await act(async () => { select.value = 'sol'; select.dispatchEvent(new Event('change', { bubbles: true })) })
     expect(button('Run comparison').disabled).toBe(false)
     await click('Run comparison')
     const dialog = Array.from(container.querySelectorAll('div')).find(element => element.getAttribute('role') === 'dialog')
-    expect(dialog?.textContent).toContain('Opus 5.5')
-    expect(dialog?.textContent).toContain('a set of 20 costs about $9-10')
+    expect(dialog?.textContent).toContain('GPT-6.2 Sol High')
+    expect(dialog?.textContent).toContain('Cost depends on token usage.')
     await click('Start comparison')
     expect(mocks.fetch).toHaveBeenCalledTimes(1)
-    expect(JSON.parse(mocks.fetch.mock.calls[0][1].body)).toEqual({ caseId: 'case-1', model: 'opus' })
+    expect(JSON.parse(mocks.fetch.mock.calls[0][1].body)).toEqual({ caseId: 'case-1', model: 'sol' })
     expect(button('Run comparison').disabled).toBe(true)
     const rows = Array.from(container.querySelectorAll('tbody')[0].querySelectorAll('tr'))
-    expect(rows.map(row => row.querySelectorAll('td')[0]?.textContent)).toEqual(['Opus', 'Opus'])
-    expect(container.textContent).toContain('Results for 2 of 3 sample quotes (Opus)')
+    expect(rows.map(row => row.querySelectorAll('td')[0]?.textContent)).toEqual(['GPT-6.2 Sol High', 'GPT-6.2 Sol High'])
+    expect(container.textContent).toContain('Results for 2 of 3 sample quotes (GPT-6.2 Sol High)')
   })
 
   it('enables comparisons with missing metrics even when the last model matches', async () => {
-    mocks.list.mockResolvedValue({ ok: true, data: [{ ...record, lastModel: 'claude-sonnet-5-5' }] })
+    mocks.list.mockResolvedValue({ ok: true, data: [{ ...record, lastModel: 'gpt-6.3-astra' }] })
     await mount()
     await open()
     expect(button('Run comparison').disabled).toBe(false)
   })
 
-  it('keeps completed results disabled until a different model is selected', async () => {
-    mocks.list.mockResolvedValue({ ok: true, data: [{ ...record, lastMetrics: metrics, lastModel: 'claude-sonnet-5-5' }] })
+  it.each(['gpt-6.3-astra', 'gpt-6.3-astra-2026-12-01'])('keeps %s results disabled until a different model is selected', async lastModel => {
+    mocks.list.mockResolvedValue({ ok: true, data: [{ ...record, lastMetrics: metrics, lastModel }] })
     await mount()
     await open()
     expect(button('Run comparison').disabled).toBe(true)
     const select = container.querySelectorAll('select')[0]
     expect(select).toBeDefined()
-    await act(async () => { select.value = 'opus'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+    await act(async () => { select.value = 'sol'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(button('Run comparison').disabled).toBe(false)
+  })
+
+  it('does not count an unrelated model with a matching prefix as a completed comparison', async () => {
+    mocks.list.mockResolvedValue({ ok: true, data: [{ ...record, lastMetrics: metrics, lastModel: 'gpt-6.3-astra-other' }] })
+    await mount()
+    await open()
+    expect(container.textContent).toContain('Unknown')
     expect(button('Run comparison').disabled).toBe(false)
   })
 

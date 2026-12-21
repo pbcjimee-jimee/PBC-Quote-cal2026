@@ -66,7 +66,7 @@ describe('AI run bookkeeping', () => {
     expect(db.chains[0].update).toHaveBeenCalledWith({
       status: 'succeeded', model: 'response-model', output: { findings: [] }, error_code: null,
       input_tokens: 1000, output_tokens: 100, cache_read_tokens: 1000, cache_write_tokens: 200,
-      cost_usd: '0.0072', completed_at: expect.any(String),
+      cost_usd: '0.0144', completed_at: expect.any(String),
     })
     expect(db.chains[0].eq).toHaveBeenCalledWith('id', 'run-1')
     expect(Number.isNaN(Date.parse(db.chains[0].update.mock.calls[0][0].completed_at))).toBe(false)

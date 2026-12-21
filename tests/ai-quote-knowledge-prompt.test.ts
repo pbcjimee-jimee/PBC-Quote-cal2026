@@ -10,7 +10,7 @@ const quote = (name = 'Walls'): KnowledgeSourceQuote => ({
 const catalog = { productServices: [], products: [] }
 const text = (quotes: KnowledgeSourceQuote[]) => {
   const prompt = buildKnowledgePrompt({ stats: buildKnowledgeStats(quotes), quotes, catalog })
-  return { system: JSON.stringify(prompt.system), messages: JSON.stringify(prompt.messages), prompt }
+  return { system: prompt.system.join('\n'), messages: JSON.stringify(prompt.messages), prompt }
 }
 
 describe('knowledge prompt', () => {

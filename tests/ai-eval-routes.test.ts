@@ -8,11 +8,11 @@ vi.mock('@/lib/ai-quote/budget', () => ({ getAiMonthlyBudgetStatus: mocks.budget
 vi.mock('@/lib/ai-quote/config', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/ai-quote/config')>(), getAiQuoteAvailability: mocks.availability,
   AI_QUOTE_LIMITS: { evalMemosPerDay: 30, evalDraftsPerDay: 45, evalMemoMaxTokens: 4000 },
-  AI_QUOTE_MODELS: { analysis: 'claude-opus-5-5', draft: 'claude-sonnet-5-5' }, AI_QUOTE_PROMPT_VERSIONS: { evalMemo: 'eval-memo-v1' } }))
+  AI_QUOTE_MODELS: { analysis: 'gpt-6.3-astra', draft: 'gpt-6.3-astra' }, AI_QUOTE_PROMPT_VERSIONS: { evalMemo: 'eval-memo-v1' } }))
 vi.mock('@/lib/security/require-app-user', () => ({ requireRole: mocks.requireRole }))
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }))
 vi.mock('@/lib/ai-quote/runs', () => ({ countRecentRuns: mocks.countRecentRuns, startRun: mocks.startRun, finishRun: mocks.finishRun }))
-vi.mock('@/lib/ai-quote/anthropic', () => ({ createAnthropicClient: mocks.client, runStructuredClaudeRequest: mocks.structured }))
+vi.mock('@/lib/ai-quote/openai', () => ({ createOpenAIClient: mocks.client, runStructuredOpenAIRequest: mocks.structured }))
 vi.mock('@/lib/ai-quote/data', () => ({ loadEvalReference: mocks.reference, loadEvalCase: mocks.loadCase,
   upsertEvalCase: mocks.upsertCase, saveEvalResult: mocks.saveResult }))
 vi.mock('@/lib/ai-quote/draft-service', () => ({ generateQuoteDraft: mocks.generateQuoteDraft }))
@@ -48,7 +48,7 @@ beforeEach(() => {
   mocks.countRecentRuns.mockResolvedValue(0)
   mocks.startRun.mockResolvedValue('memo-run')
   mocks.structured.mockResolvedValue({ ok: true, data: { memo: 'Paint walls with Dulux Wash for 3 days, $200. Contact private@example.com' },
-    model: 'claude-opus-5-5', usage })
+    model: 'gpt-6.3-astra-2026-12-01', usage })
   mocks.reference.mockResolvedValue(reference)
   mocks.loadCase.mockResolvedValue({ id: caseId, quote_id: quoteId, memo: 'Paint walls. Call private@example.com' })
   mocks.upsertCase.mockResolvedValue(caseId)
@@ -136,12 +136,12 @@ describe('eval memo execution', () => {
     const memo = 'Paint walls with Dulux Wash for 3 days, $200. Contact [email]'
     const leaks = ['price', 'days_or_litres', 'product']
     expect(await response.json()).toEqual({ ok: true, data: { caseId, memo, leaks } })
-    expect(mocks.startRun).toHaveBeenCalledWith(supabase, { kind: 'eval_memo', model: 'claude-sonnet-5-5', promptVersion: 'eval-memo-v1' })
+    expect(mocks.startRun).toHaveBeenCalledWith(supabase, { kind: 'eval_memo', model: 'gpt-6.3-astra', promptVersion: 'eval-memo-v1' })
     expect(mocks.upsertCase).toHaveBeenCalledExactlyOnceWith(supabase, { setLabel: 'Launch', quoteId, memo, memoRunId: 'memo-run' })
-    expect(mocks.finishRun).toHaveBeenCalledExactlyOnceWith(supabase, 'memo-run', { status: 'succeeded', model: 'claude-opus-5-5',
+    expect(mocks.finishRun).toHaveBeenCalledExactlyOnceWith(supabase, 'memo-run', { status: 'succeeded', model: 'gpt-6.3-astra-2026-12-01',
       usage, output: { memo, leaks } })
     const args = mocks.structured.mock.calls[0][1]
-    expect(args).toMatchObject({ model: 'claude-sonnet-5-5', maxTokens: 4000, signal: req.signal })
+    expect(args).toMatchObject({ model: 'gpt-6.3-astra', maxTokens: 4000, signal: req.signal })
     const prompt = JSON.stringify(args.messages)
     expect(prompt).not.toContain('private@example.com')
     expect(prompt).not.toContain('9999')
@@ -168,7 +168,7 @@ describe('eval memo execution', () => {
 
   it('cancels after AI responds without persisting a memo', async () => {
     const controller = new AbortController()
-    mocks.structured.mockImplementation(async () => { controller.abort(); return { ok: true, data: { memo: 'Paint' }, usage, model: 'claude-opus-5-5' } })
+    mocks.structured.mockImplementation(async () => { controller.abort(); return { ok: true, data: { memo: 'Paint' }, usage, model: 'gpt-6.3-astra' } })
     expect((await memoPost(request({ setLabel: 'Launch', quoteId }, controller.signal))).status).toBe(504)
     expect(mocks.upsertCase).not.toHaveBeenCalled()
     expect(mocks.finishRun).toHaveBeenCalledTimes(1)
@@ -192,13 +192,13 @@ describe('eval memo execution', () => {
 })
 
 describe('eval draft execution', () => {
-  it.each([[undefined, 'claude-sonnet-5-5'], ['sonnet', 'claude-sonnet-5-5'], ['opus', 'claude-opus-5-5']])
+  it.each([[undefined, 'gpt-6.3-astra'], ['astra', 'gpt-6.3-astra'], ['sol', 'gpt-6.2-sol']])
     ('maps model %s to %s', async (model, expectedModel) => {
       expect((await runPost(request({ caseId, model }))).status).toBe(200)
       expect(mocks.generateQuoteDraft).toHaveBeenCalledWith(supabase, expect.objectContaining({ model: expectedModel }))
     })
 
-  it.each(['other', 'claude-opus-5-5', '', null, 5])('rejects unsupported model %j before database access', async model => {
+  it.each(['other', 'sonnet', 'opus', 'gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.3-astra-2026-12-01', '', null, 5])('rejects unsupported model %j before database access', async model => {
     expect((await runPost(request({ caseId, model }))).status).toBe(400)
     expect(mocks.createClient).not.toHaveBeenCalled()
     expect(mocks.generateQuoteDraft).not.toHaveBeenCalled()
@@ -206,14 +206,21 @@ describe('eval draft execution', () => {
 
   it('allows a second twenty-sample comparison within the daily limit', async () => {
     mocks.countRecentRuns.mockResolvedValue(39)
-    expect((await runPost(request({ caseId, model: 'opus' }))).status).toBe(200)
+    expect((await runPost(request({ caseId, model: 'sol' }))).status).toBe(200)
+  })
+
+  it('does not switch models on a failed Sol comparison', async () => {
+    mocks.generateQuoteDraft.mockResolvedValue({ ok: false, errorCode: 'api_error', runId: null })
+    expect((await runPost(request({ caseId, model: 'sol' }))).status).toBe(502)
+    expect(mocks.generateQuoteDraft).toHaveBeenCalledExactlyOnceWith(supabase, expect.objectContaining({ model: 'gpt-6.2-sol' }))
+    expect(mocks.saveResult).not.toHaveBeenCalled()
   })
 
   it('excludes the reference, compares with current settings and saves only the metrics', async () => {
     const req = request({ caseId })
     expect(await (await runPost(req)).json()).toEqual({ ok: true, data: { runId: 'draft-run', metrics } })
     expect(mocks.generateQuoteDraft).toHaveBeenCalledExactlyOnceWith(supabase, { kind: 'eval_draft',
-      memo: 'Paint walls. Call [email]', jobberContext: null, model: 'claude-sonnet-5-5', excludeQuoteIds: [quoteId], signal: req.signal })
+      memo: 'Paint walls. Call [email]', jobberContext: null, model: 'gpt-6.3-astra', excludeQuoteIds: [quoteId], signal: req.signal })
     expect(mocks.compare).toHaveBeenCalledWith({ draft: { summary: 'Draft' }, settings: { f1LabourRate: 1000 }, reference })
     expect(mocks.saveResult).toHaveBeenCalledExactlyOnceWith(supabase, caseId, { runId: 'draft-run', metrics })
     expect(mocks.finishRun).not.toHaveBeenCalled()

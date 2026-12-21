@@ -69,6 +69,6 @@ export default function AiBudgetSection() {
     </> : null}
     <div aria-live="polite" aria-atomic="true"><p className={error ? 'pbc-alert pbc-alert--danger' : 'pbc-panelsub'}>{notice}</p></div>
     {error ? <button type="button" className="pbc-btn pbc-btn--ghost" disabled={busy} onClick={() => startTransition(() => { void run(error, limit) })}>Try again</button> : null}
-    <p className="pbc-panelsub">Also keep the spend limit in Anthropic Console at or above this amount.</p>
+    <p className="pbc-panelsub">OpenAI costs depend on the model and token usage. This limit applies only to this app.</p>
   </section>
 }

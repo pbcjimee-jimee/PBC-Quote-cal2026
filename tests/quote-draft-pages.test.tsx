@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PRICING_SETTINGS } from '@/lib/calculator'
 
 const mocks = vi.hoisted(() => ({ requireRole: vi.fn(), isDevNoAuthMode: vi.fn(), availability: vi.fn(), loadActiveKnowledge: vi.fn(), createClient: vi.fn(), hasPendingAiReview: vi.fn() }))
+vi.mock('next/server', () => ({ connection: async () => undefined }))
 vi.mock('@/lib/ai-quote/runs', () => ({ hasPendingAiReview: mocks.hasPendingAiReview }))
 vi.mock('@/lib/ai-quote/config', async (importOriginal) => ({ ...await importOriginal<typeof import('@/lib/ai-quote/config')>(), getAiQuoteAvailability: mocks.availability }))
 vi.mock('@/lib/ai-quote/data', () => ({ loadActiveKnowledge: mocks.loadActiveKnowledge }))
