@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { calculateLabourTotals, decimalFromInput } from '@/components/quote-form/labour-totals'
+import { getLegacyQuoteLabour } from '@/lib/quote-labour'
 
 describe('quote labour totals', () => {
+  it('does not revive legacy quote labour after removing line labour or entering new crew values', () => {
+    const quote = { workingDays: '2', labourPerDay: '6', items: [{ workingDays: '0', labourPerDay: '0' }] }
+    expect(getLegacyQuoteLabour(quote, [])).toBeUndefined()
+    expect(getLegacyQuoteLabour({ ...quote, items: [] }, [{ workingDays: '1', labourPerDay: '2' }])).toBeUndefined()
+  })
+
   it('sums visible working days and labour per day, and calculates labour days per line', () => {
     const totals = calculateLabourTotals([
       { workingDays: '2', labourPerDay: '1' },

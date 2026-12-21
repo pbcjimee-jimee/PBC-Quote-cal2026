@@ -135,7 +135,8 @@ const jobberSnapshotChangeSummaryItemSchema = z.object({
 export const jobberQuoteLineSchema = z.object({
   kind: z.enum(['line_item', 'text']),
   name: z.string({ error: 'Enter a line name.' }).trim().min(1, 'Enter a line name.').max(200, 'Line name must be 200 characters or fewer.'),
-  description: z.string().trim().max(PUBLIC_LINE_DESCRIPTION_MAX_LENGTH, 'Line description must be 4000 characters or fewer.').optional(),
+  description: z.string().max(PUBLIC_LINE_DESCRIPTION_MAX_LENGTH, 'Line description must be 4000 characters or fewer.').optional(),
+  manualUnitPrice: z.boolean().optional(),
   quantity: z.number({ error: 'Enter a valid quantity.' }).nonnegative('Quantity must be 0 or more.')
     .max(99999999.99, 'Quantity must be 99,999,999.99 or less.').optional(),
   unitPrice: z.number({ error: 'Enter a valid unit price.' }).finite('Enter a valid unit price.')

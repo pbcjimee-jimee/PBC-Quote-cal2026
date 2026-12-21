@@ -23,7 +23,7 @@ let cleanup: (() => void) | undefined
 let container: HTMLDivElement
 const props: ComponentProps<typeof AiDraftPanel> = {
   availability: { enabled: true }, hasActiveKnowledge: true, jobberContext: null, photoLookup: null,
-  hasExistingPublicLines: false, appliedRunId: null, onApply, onReallocate,
+  appliedRunId: null, onApply, onReallocate,
 }
 
 beforeEach(() => {
@@ -263,6 +263,29 @@ describe('AI draft panel', () => {
     expect(container.textContent.indexOf('Quote lines')).toBeLessThan(container.textContent.indexOf(note!.textContent))
     expect(container.textContent.indexOf(note!.textContent)).toBeLessThan(container.textContent.indexOf('Materials and labour'))
   })
+  it('defaults matching materials to Keep existing and resets explicit addition on mode change', async () => {
+    const materialDraft = { ...photoDraft, publicLines: [], formulaSelections: [] }
+    fetchMock.mockResolvedValue(response({ runId: 'run-1', draft: materialDraft }))
+    await mount({ onReview: ({ addSeparately }) => ({
+      protectedCount: 1, replaceCounts: { materials: 0, lines: 0, options: 0 }, duplicateWorkItemIds: ['work-1'],
+      skippedNames: [], hasChanges: addSeparately.has('work-1'),
+    }) })
+    await generate()
+    const choose = async (label: string) => {
+      const radio = Array.from(container.querySelectorAll('input')).find(input => input.parentElement?.textContent?.includes(label))!
+      await act(async () => { radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })) })
+    }
+    expect(container.textContent).toContain('Keep existing')
+    expect(button('Apply to quote').disabled).toBe(true)
+    await choose('Add separately')
+    expect(button('Apply to quote').disabled).toBe(false)
+    await choose('Replace previous AI items')
+    expect(button('Apply to quote').disabled).toBe(true)
+    await choose('Add separately')
+    await click('Apply to quote')
+    expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ mode: 'replace', addSeparately: new Set(['work-1']) }))
+  })
+
   it('keeps selections independent and prevents applying an empty selection', async () => {
     const withWork: AiQuoteDraft = { ...draft, workItems: [{ id: 'work-1', optionalItemId: null, product: { id: 'paint-1', name: 'Wall paint', manufacturer: null, type: null, unit: '4L', marketPrice: '80', actualPrice: '50', active: true, colorCode: null }, areaScope: 'interior', areaName: 'Bedroom', quantity: '1', workingDays: '2', labourPerDay: '1', rationale: 'Requested repaint.', photoAdjustment: null }] }
     fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true, data: { runId: 'run-1', draft: withWork } }) })
@@ -362,12 +385,12 @@ describe('AI draft panel', () => {
     expect(announcement.getAttribute('class')).toBe('sr-only')
     expect(announcement.parentElement?.getAttribute('aria-live')).toBe('polite')
   })
-  it('only offers append and replace when quote lines exist and applies selected items', async () => {
-    await mount({ hasExistingPublicLines: true }); await generate()
-    expect(container.textContent).toContain('Add to existing lines')
-    expect(container.textContent).toContain('Replace AI-editable lines')
+  it('offers Add and Replace and applies selected items', async () => {
+    await mount(); await generate()
+    expect(container.textContent).toContain('Add to existing items')
+    expect(container.textContent).toContain('Replace previous AI items')
     await click('Apply to quote')
-    expect(onApply).toHaveBeenCalledWith({ runId: 'run-1', draft, selection: { areas: new Set(['interior:Bedroom']), publicLines: new Set(['line-1']), optionalItems: new Set(), workItems: new Set(), formulaScopes: new Set(['interior']), photoAdjustments: new Set() }, mode: 'append' })
+    expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ runId: 'run-1', draft, selection: { areas: new Set(['interior:Bedroom']), publicLines: new Set(['line-1']), optionalItems: new Set(), workItems: new Set(), formulaScopes: new Set(['interior']), photoAdjustments: new Set() }, mode: 'append', addSeparately: new Set() }))
     expect(container.textContent).not.toContain('Apply to quote')
     expect(button('Create new draft')).toBeDefined()
   })
@@ -377,6 +400,33 @@ describe('AI draft panel', () => {
     await click('Recalculate AI prices')
     expect(onReallocate).toHaveBeenCalledOnce()
   })
+  it.each(['Apply to quote', 'Discard', 'Discard during apply'])('returns focus to the enabled notes after %s', async action => {
+    const focus = vi.fn()
+    const oldFocus = Reflect.get(TestElement.prototype, 'focus')
+    Reflect.set(TestElement.prototype, 'focus', focus)
+    try {
+      await mount(); await generate()
+      focus.mockClear()
+      if (action === 'Discard during apply') {
+        let finish!: () => void
+        onApply.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+        await click('Apply to quote')
+        await click('Discard')
+        expect(focus).not.toHaveBeenCalled()
+        await act(async () => finish())
+      } else {
+        await click(action)
+      }
+      const notes = container.querySelectorAll('textarea')[0]
+      expect(notes.disabled).toBe(false)
+      expect(focus).toHaveBeenCalledOnce()
+      expect(focus.mock.contexts.at(-1)).toBe(notes)
+    } finally {
+      if (oldFocus) Reflect.set(TestElement.prototype, 'focus', oldFocus)
+      else Reflect.deleteProperty(TestElement.prototype, 'focus')
+    }
+  })
+
   it('focuses the results heading and announces status politely', async () => {
     const focus = vi.fn()
     const oldFocus = Reflect.get(TestElement.prototype, 'focus')

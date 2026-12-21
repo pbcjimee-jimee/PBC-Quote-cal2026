@@ -9,6 +9,29 @@ export interface LabourLineInput {
   labourPerDay?: Decimal | number | string | null
 }
 
+export interface LegacyQuoteLabour {
+  workingDays: string
+  labourPerDay: string
+}
+
+function hasLineLabour(lines: LabourLineInput[]): boolean {
+  return lines.some(line => line.workingDays != null || line.labourPerDay != null)
+}
+
+export function getLegacyQuoteLabour(
+  quote: (LegacyQuoteLabour & { items: LabourLineInput[]; legacyDailyCrew?: string }) | undefined,
+  materials: LabourLineInput[] = []
+): LegacyQuoteLabour | undefined {
+  if (!quote || hasLineLabour(quote.items)) return
+  if (materials.some(line => !decimalFromInput(line.workingDays).isZero() || !decimalFromInput(line.labourPerDay).isZero())) return
+
+  // QuoteRecord displays person-days. Prefer the original crew to avoid dividing a rounded total.
+  const days = decimalFromInput(quote.workingDays)
+  const crew = quote.legacyDailyCrew ?? (days.isZero() ? '0' : decimalFromInput(quote.labourPerDay).div(days).toFixed(2))
+  if (days.isZero() && decimalFromInput(crew).isZero()) return
+  return { workingDays: quote.workingDays, labourPerDay: crew }
+}
+
 export interface LabourTotals {
   workingDays: Decimal
   labourPerDay: Decimal
@@ -49,8 +72,7 @@ export function calculateFormulaLabourDays(
   labourPerDay: Decimal | number | string,
   lines: LabourLineInput[]
 ): Decimal {
-  const hasLineLabour = lines.some((line) => line.workingDays != null || line.labourPerDay != null)
-  if (!hasLineLabour) return decimalFromInput(workingDays).mul(decimalFromInput(labourPerDay))
+  if (!hasLineLabour(lines)) return decimalFromInput(workingDays).mul(decimalFromInput(labourPerDay))
 
   return calculateLabourTotals(lines).labourDays
 }
@@ -59,16 +81,17 @@ export function calculateDisplayLabourTotals(
   workingDays: Decimal | number | string,
   labourPerDay: Decimal | number | string,
   lines: LabourLineInput[]
-): LabourTotals {
-  const hasLineLabour = lines.some((line) => line.workingDays != null || line.labourPerDay != null)
-  if (!hasLineLabour) {
+): LabourTotals & { legacyDailyCrew?: Decimal } {
+  if (!hasLineLabour(lines)) {
     const totalWorkingDays = decimalFromInput(workingDays)
-    const totalLabour = totalWorkingDays.mul(decimalFromInput(labourPerDay))
+    const legacyDailyCrew = decimalFromInput(labourPerDay)
+    const totalLabour = totalWorkingDays.mul(legacyDailyCrew)
 
     return {
       workingDays: totalWorkingDays,
       labourPerDay: totalLabour,
       labourDays: totalLabour,
+      legacyDailyCrew,
     }
   }
 

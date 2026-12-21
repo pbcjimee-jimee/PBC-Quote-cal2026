@@ -38,10 +38,14 @@ it('round trips AI run and price metadata without losing review provenance', () 
     updatedAt: new Date().toISOString(),
     aiDraftRunId: '00000000-0000-4000-8000-000000000001',
     aiLineMeta: { 'line-1': { priceSource: 'allocated' as const, priceWeight: 100, catalogUnitPrice: null } },
+    aiAppliedRows: { materialIds: [], lineIds: ['line-1'], optionLinks: [] },
+    jobberQuoteLines: [{ id: 'line-1', kind: 'line_item' as const, name: 'Total', description: '', quantity: '1', unitPrice: '80', taxable: true, clientVisible: true }],
   }
   const restored = parseQuoteFormDraft(JSON.stringify(sanitizeQuoteFormDraftForStorage(draft)))
   expect(restored?.aiDraftRunId).toBe(draft.aiDraftRunId)
   expect(restored?.aiLineMeta).toEqual(draft.aiLineMeta)
+  expect(restored?.aiAppliedRows).toEqual(draft.aiAppliedRows)
+  expect(parseQuoteFormDraft(JSON.stringify({ ...draft, version: 2 }))?.aiAppliedRows).toBeUndefined()
 })
 
 function createDraft(customerName: string): QuoteFormDraft {

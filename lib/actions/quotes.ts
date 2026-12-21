@@ -15,14 +15,15 @@ import {
   DEFAULT_PRICING_SETTINGS,
   calculateFinal,
   calculateRoofFormulaResults,
-  calculateRoofSubtotal,
   calculateSubtotal,
   type PricingSettings,
 } from '@/lib/calculator'
 import Decimal from 'decimal.js'
+import { publicLineTotal } from '@/lib/public-line-money'
 import { randomUUID } from 'node:crypto'
 import { paintComparisonSchema } from '@/lib/validators'
-import { calculateDisplayLabourTotals, calculateFormulaLabourDays, calculateLabourTotals } from '@/lib/quote-labour'
+import { calculateAreaSubtotalFromInputItems, calculateSavedMainPayable, getAreaFormulaSelections } from '@/lib/quote-calculation-totals'
+import { calculateDisplayLabourTotals, calculateFormulaLabourDays, calculateLabourTotals, getLegacyQuoteLabour } from '@/lib/quote-labour'
 import { requireRole } from '@/lib/security/require-app-user'
 import { createClient } from '@/lib/supabase/server'
 import { enforceAiReviewGate, hasPendingAiReview, linkRunAndConfirmReview } from '@/lib/ai-quote/runs'
@@ -147,66 +148,8 @@ function decimalText(value: unknown): string {
   return '0.00'
 }
 
-type FormulaSelection = {
-  selectedMin: 1 | 2 | 3 | 4 | 5
-  selectedMax: 1 | 2 | 3 | 4 | 5
-}
-
 function formulaNumber(value: unknown, fallback: 1 | 2 | 3 | 4 | 5): 1 | 2 | 3 | 4 | 5 {
   return value === 1 || value === 2 || value === 3 || value === 4 || value === 5 ? value : fallback
-}
-
-function getAreaFormulaSelections(input: QuoteInput): { interior: FormulaSelection; exterior: FormulaSelection; roof: FormulaSelection } {
-  const fallback = { selectedMin: input.selectedMin, selectedMax: input.selectedMax }
-  return {
-    interior: input.areaFormulaSelections?.interior ?? fallback,
-    exterior: input.areaFormulaSelections?.exterior ?? fallback,
-    roof: input.areaFormulaSelections?.roof ?? fallback,
-  }
-}
-
-function calculateAreaSubtotalFromInputItems(
-  items: QuoteInput['items'],
-  selection: FormulaSelection,
-  scope: 'interior' | 'exterior' | 'roof',
-  settings: PricingSettings
-): Decimal {
-  const scopedItems = items.filter((item) => item.areaScopeSnapshot === scope)
-  const labour = calculateLabourTotals(scopedItems)
-  const materialMarket = scopedItems.reduce(
-    (total, item) => total.add(new Decimal(item.marketPriceSnapshot).mul(item.quantity)),
-    new Decimal(0)
-  )
-  const materialActual = scopedItems.reduce(
-    (total, item) => total.add(new Decimal(item.actualPriceSnapshot).mul(item.quantity)),
-    new Decimal(0)
-  )
-  if (scope === 'roof') {
-    return calculateRoofSubtotal({ labourDays: labour.labourDays, materialMarket, materialActual }, settings, selection.selectedMin, selection.selectedMax)
-  }
-
-  const formulaResults = calculateAllFormulas(
-    {
-      workingDays: labour.labourDays,
-      labourPerDay: 1,
-      materialMarket,
-      materialActual,
-    },
-    settings
-  )
-  return calculateSubtotal(formulaResults, selection.selectedMin, selection.selectedMax)
-}
-
-function calculateMainQuoteSubtotal(input: QuoteInput, formulaResults: ReturnType<typeof calculateAllFormulas>, settings: PricingSettings): Decimal {
-  const selections = getAreaFormulaSelections(input)
-  const hasAssignedAreaRows = input.items.some((item) =>
-    item.areaScopeSnapshot === 'interior' || item.areaScopeSnapshot === 'exterior' || item.areaScopeSnapshot === 'roof'
-  )
-  if (!hasAssignedAreaRows) return calculateSubtotal(formulaResults, input.selectedMin, input.selectedMax)
-
-  return calculateAreaSubtotalFromInputItems(input.items, selections.interior, 'interior', settings)
-    .add(calculateAreaSubtotalFromInputItems(input.items, selections.exterior, 'exterior', settings))
-    .add(calculateAreaSubtotalFromInputItems(input.items, selections.roof, 'roof', settings))
 }
 
 function optionalDecimalText(value: unknown): string | null {
@@ -423,6 +366,7 @@ function buildDuplicateQuoteInput(
         description: line.description ?? undefined,
         quantity: line.quantity === null ? undefined : decimalNumber(line.quantity),
         unitPrice: line.unitPrice === null ? undefined : decimalNumber(line.unitPrice),
+        manualUnitPrice: line.manualUnitPrice,
         totalPrice: line.totalPrice === null ? undefined : decimalNumber(line.totalPrice),
         taxable: line.taxable,
         clientVisible: line.clientVisible,
@@ -433,7 +377,7 @@ function buildDuplicateQuoteInput(
     areaSqft: quote.areaSqft ?? undefined,
     workType: quote.workType ?? undefined,
     workingDays: decimalNumber(quote.workingDays),
-    labourPerDay: decimalNumber(quote.labourPerDay),
+    labourPerDay: decimalNumber(getLegacyQuoteLabour(quote)?.labourPerDay ?? quote.labourPerDay),
     materialMarket: sumDuplicatedMaterialTotal(items, 'marketPriceSnapshot'),
     materialActual: sumDuplicatedMaterialTotal(items, 'actualPriceSnapshot'),
     selectedMin: quote.selectedMin,
@@ -488,7 +432,7 @@ function calculateJobberQuoteLinesTotal(lines: JobberQuoteLineInput[]): Decimal 
 
   return lines.reduce((total, line) => {
     if (!line.clientVisible || (line.optional === true && line.selected !== true)) return total
-    const lineTotal = calculateJobberLineTotal(line)
+    const lineTotal = publicLineTotal(line)
     return lineTotal === undefined ? total : total.add(lineTotal)
   }, new Decimal(0))
 }
@@ -549,6 +493,9 @@ function isSupabaseNoRowsError(error: { code?: string; message?: string } | null
 function toQuoteRecord(row: QuoteWithItemsRow, userProfiles: Map<string, UserProfile> = new Map()): QuoteRecord {
   const quoteItems = [...(row.quote_items ?? [])].sort((a, b) => a.position - b.position)
   const jobberQuoteLines = [...(row.jobber_quote_lines ?? [])].sort((a, b) => a.position - b.position)
+  const manualPrices = z.object({ manualUnitPricePositions: z.array(z.number().int().nonnegative()) })
+    .safeParse(row.pricing_settings_snapshot)
+  const manualPositions = new Set(manualPrices.data?.manualUnitPricePositions)
   const quoteOptions = [...(row.quote_options ?? [])].sort((a, b) => a.position - b.position)
   const quoteMemos = [...(row.quote_memos ?? [])].sort((a, b) => a.position - b.position)
   const priceRevisions = [...(row.quote_price_revisions ?? [])].sort((a, b) => a.revision_number - b.revision_number)
@@ -581,6 +528,7 @@ function toQuoteRecord(row: QuoteWithItemsRow, userProfiles: Map<string, UserPro
     workType: row.work_type,
     workingDays: money(displayLabour.workingDays),
     labourPerDay: money(displayLabour.labourPerDay),
+    legacyDailyCrew: displayLabour.legacyDailyCrew?.toFixed(2),
     formula1Total: decimalText(row.formula1_total),
     formula2Total: decimalText(row.formula2_total),
     formula3Total: decimalText(row.formula3_total),
@@ -634,6 +582,7 @@ function toQuoteRecord(row: QuoteWithItemsRow, userProfiles: Map<string, UserPro
       description: line.description,
       quantity: optionalDecimalText(line.quantity),
       unitPrice: optionalDecimalText(line.unit_price),
+      manualUnitPrice: manualPositions.has(line.position) || undefined,
       totalPrice: optionalDecimalText(line.total_price),
       taxable: line.taxable,
       clientVisible: line.client_visible,
@@ -1092,6 +1041,14 @@ function buildQuoteSavePayload(params: {
   includeJobberSnapshot: boolean
 }): QuoteSavePayload {
   const areaFormulaSelections = getAreaFormulaSelections(params.input)
+  // The save RPC recreates line IDs. Positions and pricing settings are written together for each revision.
+  const lines = params.input.jobberQuoteLines
+  const positionedLines = new Set(lines.map(line => line.position)).size === lines.length
+    ? lines
+    : [...lines].sort((a, b) => a.position - b.position).map((line, position) => ({ ...line, position }))
+  const manualUnitPricePositions = positionedLines
+    .filter(line => line.kind === 'line_item' && line.manualUnitPrice && !line.paintComparisonKey)
+    .map(line => line.position)
   const quote: Database['public']['Tables']['quotes']['Insert'] | Database['public']['Tables']['quotes']['Update'] = {
     paint_comparisons: params.input.paintComparisons as unknown as Json,
     customer_name: params.input.customerName || null,
@@ -1104,7 +1061,7 @@ function buildQuoteSavePayload(params: {
     area_sqft: params.input.areaSqft ?? null,
     work_type: params.input.workType || null,
     working_days: money(params.displayLabour.workingDays),
-    labour_per_day: money(params.displayLabour.labourPerDay),
+    labour_per_day: money(params.displayLabour.legacyDailyCrew ?? params.displayLabour.labourPerDay),
     formula1_total: money(params.formulas[0].total),
     formula2_total: money(params.formulas[1].total),
     formula3_total: money(params.formulas[2].total),
@@ -1120,7 +1077,9 @@ function buildQuoteSavePayload(params: {
     roof_selected_max: areaFormulaSelections.roof.selectedMax,
     subtotal: money(params.subtotal),
     final_total: money(params.finalTotal),
-    pricing_settings_snapshot: params.settings as unknown as Json,
+    pricing_settings_snapshot: (manualUnitPricePositions.length
+      ? { ...params.settings, manualUnitPricePositions }
+      : params.settings) as unknown as Json,
     updated_by: params.userId,
   }
 
@@ -1143,7 +1102,7 @@ function buildQuoteSavePayload(params: {
     quote,
     items: buildQuoteItemRows(params.input.items),
     options: buildQuoteOptionPayloads(params.input.options, params.settings),
-    jobber_lines: buildJobberQuoteLineRows(params.input.jobberQuoteLines),
+    jobber_lines: buildJobberQuoteLineRows(positionedLines),
     memos: buildQuoteMemoRows(params.input.memos, params.userId),
     price_revision: params.priceRevision,
     sync_requested: params.input.syncJobber ?? false,
@@ -1378,8 +1337,7 @@ export async function createQuote(input: unknown): Promise<ActionResult<{ id: st
     },
     settingsResult.data
   )
-  const subtotal = calculateMainQuoteSubtotal(quoteInput, formulas, settingsResult.data)
-  const finalTotal = calculateFinal(subtotal)
+  const { subtotal, finalTotal } = calculateSavedMainPayable(quoteInput, formulas, settingsResult.data)
   const displayLabour = calculateDisplayLabourTotals(quoteInput.workingDays, quoteInput.labourPerDay, quoteInput.items)
 
   if (quoteTotalsExceedColumnLimits({ input: quoteInput, settings: settingsResult.data, formulas, subtotal, finalTotal, displayLabour })) {
@@ -1527,8 +1485,7 @@ export async function updateQuote(input: unknown): Promise<ActionResult<{ id: st
     },
     settings
   )
-  const subtotal = calculateMainQuoteSubtotal(quoteInput, formulas, settings)
-  const finalTotal = calculateFinal(subtotal)
+  const { subtotal, finalTotal } = calculateSavedMainPayable(quoteInput, formulas, settings)
   const displayLabour = calculateDisplayLabourTotals(quoteInput.workingDays, quoteInput.labourPerDay, quoteInput.items)
   if (quoteTotalsExceedColumnLimits({ input: quoteInput, settings, formulas, subtotal, finalTotal, displayLabour })) {
     return CALCULATED_TOTALS_TOO_LARGE
@@ -1734,12 +1691,6 @@ export async function searchQuotes(query = '', limit = 100): Promise<ActionResul
   }
 }
 
-function calculateJobberLineTotal(line: JobberQuoteLineInput): Decimal | number | undefined {
-  if (line.totalPrice !== undefined) return line.totalPrice
-  if (line.quantity === undefined || line.unitPrice === undefined) return undefined
-  return new Decimal(line.quantity).mul(line.unitPrice)
-}
-
 function optionalTrimmedText(value: string | undefined): string | null {
   return value?.trim() || null
 }
@@ -1755,10 +1706,10 @@ function toJobberQuoteLineInsert(quoteId: string, line: JobberQuoteLineInput, in
     quote_id: quoteId,
     kind: line.kind,
     name: line.name.trim(),
-    description: optionalTrimmedText(line.description),
+    description: line.description || null,
     quantity: optionalMoney(line.quantity),
     unit_price: optionalMoney(line.unitPrice),
-    total_price: optionalMoney(calculateJobberLineTotal(line)),
+    total_price: optionalMoney(publicLineTotal(line)),
     taxable: line.taxable,
     client_visible: line.clientVisible,
     jobber_line_item_id: optionalTrimmedText(line.jobberLineItemId),

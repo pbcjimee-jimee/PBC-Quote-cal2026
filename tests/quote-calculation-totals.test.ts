@@ -54,6 +54,34 @@ const roofMaterial = {
 }
 
 describe('quote calculation totals', () => {
+  it('uses the same cent-rounded material sum as the server before applying GST to unassigned rows', () => {
+    const material = { ...areaSubtotalMaterials[2], marketPrice: '10.09', quantity: '0.5', workingDays: '0' }
+    const input = { selectedMin: 1 as const, selectedMax: 1 as const, settings: DEFAULT_PRICING_SETTINGS }
+    const totals = calculateMainQuoteTotals({ ...input, materials: [material] })
+    expect(totals.subtotal.toString()).toBe('5.045')
+    expect(totals.payable.finalTotal.toFixed(2)).toBe('5.56')
+    expect(calculateMainQuoteTotals({ ...input, materials: [{ ...material, areaScope: 'roof' }] }).payable.finalTotal.toFixed(2)).toBe('5.55')
+  })
+
+  it('uses overall pricing only when no row has an assigned scope, even when a scoped row is free', () => {
+    const row = { ...areaSubtotalMaterials[2], marketPrice: '100' }
+    const calculate = (materials: typeof areaSubtotalMaterials) =>
+      calculateMainQuoteTotals({ materials, selectedMin: 1, selectedMax: 1, settings: DEFAULT_PRICING_SETTINGS })
+    const unassigned = calculate([row])
+    expect(unassigned.areaBreakdown.finalSubtotal.toFixed(2)).toBe('0.00')
+    expect(unassigned.payable.basis).toBe('overall')
+    expect(unassigned.payable.subtotal.toFixed(2)).toBe('600.00')
+    expect(unassigned.payable.finalTotal.toFixed(2)).toBe('660.00')
+    const zeroAssigned = calculate([row, { ...areaSubtotalMaterials[0], marketPrice: '0', workingDays: '0' }])
+    expect(zeroAssigned.payable.basis).toBe('grouped')
+    expect(zeroAssigned.payable.subtotal.toFixed(2)).toBe('0.00')
+    const mixed = calculate(areaSubtotalMaterials)
+    expect(mixed.payable.subtotal.toFixed(2)).toBe('2800.00')
+    expect(mixed.payableMaterial.eq(mixed.materialMarket.sub(50))).toBe(true)
+    expect(mixed.subtotalLabour.add(mixed.payableMaterial).eq(2800)).toBe(true)
+    expect(calculate([]).payable.finalTotal.toFixed(2)).toBe('0.00')
+  })
+
   it('calculates interior and exterior subtotals separately and excludes unassigned rows', () => {
     const breakdown = calculateAreaSubtotalBreakdown({
       materials: areaSubtotalMaterials,

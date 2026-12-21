@@ -2,6 +2,7 @@ import Decimal from 'decimal.js'
 import Link from 'next/link'
 import type { ReactNode } from 'react'
 import type { QuoteRecord } from '@/lib/dev-data'
+import { calculateLabourTotals, getLegacyQuoteLabour } from '@/lib/quote-labour'
 import { JobberRefreshPanel } from '@/components/quote-detail/jobber-refresh-panel'
 import { formatJobberRefreshTime } from '@/components/quote-detail/jobber-refresh-time'
 import { JobberSyncStatus } from '@/components/quote-detail/jobber-sync-status'
@@ -283,9 +284,7 @@ export function QuoteDetailView({
   jobberNotice = 'Jobber is unavailable.',
   syncNotStarted = false,
 }: QuoteDetailViewProps) {
-  const materialTotal = itemMaterialTotal(quote)
-  const subtotal = new Decimal(quote.subtotal)
-  const labourTotal = Decimal.max(subtotal.sub(materialTotal), 0)
+  const allMaterials = itemMaterialTotal(quote)
   const areaBreakdown = calculateAreaSubtotalBreakdown({
     materials: mapSavedItemsToMaterials(quote.items),
     selectedMin: quote.selectedMin,
@@ -329,9 +328,15 @@ export function QuoteDetailView({
     }
   })
 
-  const finalSubtotal = areaBreakdown.finalSubtotal
-  const finalTotal = areaBreakdown.finalTotal
-  const gstTotal = Decimal.max(finalTotal.sub(finalSubtotal), 0)
+  const payable = quote.items.length === areaBreakdown.unassigned.count
+    ? { basis: 'overall' as const, subtotal: new Decimal(quote.subtotal), finalTotal: new Decimal(quote.finalTotal) }
+    : { basis: 'grouped' as const, subtotal: areaBreakdown.finalSubtotal, finalTotal: areaBreakdown.finalTotal }
+  const { subtotal: finalSubtotal, finalTotal } = payable
+  const mixed = payable.basis === 'grouped' && areaBreakdown.unassigned.count > 0
+  const materialTotal = (mixed ? allMaterials.sub(areaBreakdown.unassigned.materialMarket) : allMaterials).toDecimalPlaces(2)
+  const labourBase = mixed ? finalSubtotal : new Decimal(quote.subtotal)
+  const labourTotal = Decimal.max(labourBase.toDecimalPlaces(2).sub(materialTotal), 0)
+  const gstTotal = finalTotal.toDecimalPlaces(2).sub(finalSubtotal.toDecimalPlaces(2))
   const optionsSubtotal = optionSummaries.reduce((sum, option) => sum.add(option.subtotal), new Decimal(0))
   const lineItemsTotal = quoteLineItemsTotal(quote.jobberQuoteLines)
   const visibleJobberLines = quote.jobberQuoteLines.slice(0, DETAIL_PREVIEW_LIMIT)
@@ -340,7 +345,12 @@ export function QuoteDetailView({
   const hiddenItems = quote.items.slice(DETAIL_PREVIEW_LIMIT)
   const formulaScopes = getPreferredFormulaScopes(quote, areaBreakdown)
   const totalWorkingDays = new Decimal(quote.workingDays)
-  const labourPerDay = new Decimal(quote.labourPerDay)
+  // Both record mappers expose total person-days in this legacy field.
+  const totalLabourDays = new Decimal(quote.labourPerDay)
+  const lineLabour = calculateLabourTotals(quote.items)
+  const dailyCrew = lineLabour.workingDays.gt(0)
+    ? lineLabour.labourDays.div(lineLabour.workingDays)
+    : new Decimal(getLegacyQuoteLabour(quote)?.labourPerDay ?? 0)
   const jobberSummaryId = formatJobberSummaryId(quote)
   const jobberSummaryStatus = formatJobberSummaryStatus(quote)
   const latestPriceRevision = quote.priceRevisions.at(-1)
@@ -436,8 +446,8 @@ export function QuoteDetailView({
                 <summary>Labour and material totals</summary>
                 <dl className="pbc-dlist">
                   <DRow label="Total working days" mono>{quote.workingDays}</DRow>
-                  <DRow label="Labour per day" mono>{quote.labourPerDay}</DRow>
-                  <DRow label="Total man-days" mono>{totalWorkingDays.mul(labourPerDay).toFixed(2)}</DRow>
+                  <DRow label="Labour per day" mono>{dailyCrew.toFixed(2)}</DRow>
+                  <DRow label="Total man-days" mono>{totalLabourDays.toFixed(2)}</DRow>
                   <DRow label="Material total" mono>${materialTotal.toFixed(2)}</DRow>
                   <DRow label="Total Labour" mono>${labourTotal.toFixed(2)}</DRow>
                 </dl>
@@ -508,13 +518,14 @@ export function QuoteDetailView({
                 </div>
               </Card>
 
-              <DetailCalculationCard totalWorkingDays={totalWorkingDays} totalLabourDays={labourPerDay} />
+              <DetailCalculationCard totalWorkingDays={totalWorkingDays} totalLabourDays={totalLabourDays} />
             </div>
           </div>
 
           <details className="pbc-detailtotal__breakdown pbc-dspan">
             <summary>Show calculation and profit breakdown</summary>
             <FinalSummary
+              payable={payable}
               labourTotal={labourTotal}
               materialTotal={materialTotal}
               areaBreakdown={areaBreakdown}
@@ -624,7 +635,7 @@ export function QuoteDetailView({
                 </DetailMore>
                 <div className="pbc-dlines__total">
                   <span>Material total (RRP)</span>
-                  <b className="mono">${materialTotal.toFixed(2)}</b>
+                  <b className="mono">${allMaterials.toFixed(2)}</b>
                 </div>
               </div>
             </Card>

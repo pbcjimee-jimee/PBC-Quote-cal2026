@@ -25,6 +25,7 @@ export interface JobberQuoteLineItemDraft {
   description: string
   quantity: string
   unitPrice: string
+  manualUnitPrice?: boolean
   taxable: boolean
   clientVisible: boolean
   jobberLineItemId?: string

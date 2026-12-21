@@ -74,7 +74,38 @@ export interface QuoteDraftReadableStorage {
   removeItem(key: string): void
 }
 
+const rowId = z.string().trim().min(1)
+const appliedRowsSchema = z.object({
+  materialIds: z.array(rowId),
+  lineIds: z.array(rowId),
+  optionLinks: z.array(z.object({ lineId: rowId, optionId: rowId })),
+})
+
+export type AiAppliedRows = z.infer<typeof appliedRowsSchema>
+
+function parseAppliedRows(value: unknown, draft: QuoteFormDraft): AiAppliedRows | undefined {
+  if (!draft.aiDraftRunId) return
+  const parsed = appliedRowsSchema.safeParse(value)
+  if (!parsed.success) return
+  const { materialIds, lineIds, optionLinks } = parsed.data
+  const linkedLines = optionLinks.map(link => link.lineId)
+  const linkedOptions = optionLinks.map(link => link.optionId)
+  function validReferences(ids: string[], rows: { id: string }[]) {
+    const actual = new Set(rows.map(row => row.id))
+    return actual.size === rows.length && new Set(ids).size === ids.length && ids.every(id => actual.has(id))
+  }
+  if (!validReferences(materialIds, draft.materials)
+    || !validReferences([...lineIds, ...linkedLines], draft.jobberQuoteLines)
+    || !validReferences(linkedOptions, draft.options)) return
+  const meta = draft.aiLineMeta ?? {}
+  if (lineIds.some(id => !Object.hasOwn(meta, id) || meta[id].optionId !== undefined)
+    || optionLinks.some(({ lineId, optionId }) => meta[lineId]?.optionId !== optionId
+      || Object.values(meta).filter(entry => entry.optionId === optionId).length !== 1)) return
+  return parsed.data
+}
+
 export interface QuoteFormDraft {
+  aiAppliedRows?: AiAppliedRows
   baseQuoteVersion?: number | null
   aiDraftRunId?: string | null
   aiLineMeta?: Record<string, { priceSource: AiPriceSource; priceWeight: number; catalogUnitPrice: string | null; optionId?: string }>
@@ -334,6 +365,7 @@ function parseJobberQuoteLine(value: unknown): JobberQuoteLineItemDraft | null {
     description,
     quantity,
     unitPrice,
+    manualUnitPrice: value.manualUnitPrice === true || undefined,
     taxable,
     clientVisible,
     jobberLineItemId: readOptionalString(value, 'jobberLineItemId'),
@@ -616,7 +648,7 @@ export function parseQuoteFormDraft(value: string | null, now: Date = new Date()
     roof: { selectedMin, selectedMax },
   }
 
-  return {
+  const draft: QuoteFormDraft = {
     version: QUOTE_DRAFT_VERSION,
     baseQuoteVersion: readNumber(parsed, 'baseQuoteVersion'),
     aiDraftRunId: aiMetadata.data.aiDraftRunId ?? null,
@@ -643,6 +675,8 @@ export function parseQuoteFormDraft(value: string | null, now: Date = new Date()
     paintComparison: comparisonResult.value,
     deletedJobberLineItemIds: deletedJobberLineItemIds ?? [],
   }
+  if (parsed.version === QUOTE_DRAFT_VERSION) draft.aiAppliedRows = parseAppliedRows(parsed.aiAppliedRows, draft)
+  return draft
 }
 
 export function readQuoteFormDraftFromStorage(

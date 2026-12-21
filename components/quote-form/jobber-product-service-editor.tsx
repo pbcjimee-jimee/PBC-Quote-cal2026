@@ -112,6 +112,7 @@ export function applyProductServiceToLine(
     description: productService.description ?? '',
     quantity: productService.minimumQuantity ?? (line.quantity || '1'),
     unitPrice: productService.unitPrice,
+    manualUnitPrice: undefined,
     taxable: productService.taxable,
   }
 }
@@ -883,7 +884,9 @@ function PricedLineRow({
                 value={line.unitPrice}
                 data-error-key={getJobberLineErrorKey(line.id, 'unitPrice')}
                 readOnly={Boolean(line.paintComparisonKey)}
-                onChange={(event: ChangeEvent<HTMLInputElement>) => onChange({ ...line, unitPrice: event.target.value })}
+                onChange={(event: ChangeEvent<HTMLInputElement>) => onChange({
+                  ...line, unitPrice: event.target.value, manualUnitPrice: event.target.value.trim() !== '',
+                })}
                 inputMode="decimal"
                 className="pbc-input min-w-0 font-mono"
               />

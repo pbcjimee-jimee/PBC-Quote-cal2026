@@ -1,4 +1,6 @@
 import Decimal from 'decimal.js'
+import { calculateMainQuoteTotals } from '@/lib/quote-calculation-totals'
+import { DEFAULT_PRICING_SETTINGS } from '@/lib/calculator'
 import { describe, expect, it } from 'vitest'
 import {
   createAiDraftMaterialItem,
@@ -138,6 +140,53 @@ describe('planAiDraftApplication', () => {
     expect(plan.build([bedroom]).materials[0].areaId).toBe('area-1')
   })
 
+  it('replaces regenerated work once without doubling labour or money', () => {
+    const first = planAiDraftApplication({ draft: draft(), selection: selection(), mode: 'append', current: current() }).build([bedroom])
+    const secondPlan = planAiDraftApplication({
+      draft: draft({ workItems: [workItem({ id: 'regenerated' })] }),
+      selection: selection({ workItems: new Set(['regenerated']) }), mode: 'replace',
+      current: { ...current(), ...first, areas: [bedroom] },
+    })
+    const second = secondPlan.build([bedroom])
+    const totals = (state: typeof first) => calculateMainQuoteTotals({ ...state, selectedMin: 3, selectedMax: 5, settings: DEFAULT_PRICING_SETTINGS })
+    expect([second.materials.length, totals(second).materialLabour.labourDays.toString(), totals(second).payable.finalTotal.toFixed(2)])
+      .toEqual([1, '6.5', '4643.57'])
+    expect(totals(second).payable.finalTotal.eq(totals(first).payable.finalTotal)).toBe(true)
+    expect(second.totalLineId).toBe(first.totalLineId)
+    expect(secondPlan.review.replaceCounts).toEqual({ materials: 1, lines: 1, options: 0 })
+    expect(second.aiAppliedRows.materialIds).toEqual([second.materials[0].id])
+    expect(second.aiAppliedRows.lineIds).toContain(second.appliedLineIds[0])
+  })
+
+  it.each(['replace', 'append'] as const)('defaults to keeping normalized room/product matches in %s and requires explicit addition', mode => {
+    const existing = createAiDraftMaterialItem(workItem(), { ...bedroom, name: '  BEDroom   1  ' })
+    const input = { draft: draft(), selection: selection({ formulaScopes: new Set(), publicLines: new Set() }), mode,
+      current: { ...current(), materials: [existing] }, generateId: () => { throw new Error('preview must not generate IDs') } }
+    const plan = planAiDraftApplication(input)
+    expect(plan.review).toMatchObject({ duplicateWorkItemIds: ['work-1'], hasChanges: false })
+    expect(plan.areasToCreate).toEqual([])
+    const added = planAiDraftApplication({ ...input, generateId: generateLineIds(), addSeparately: new Set(['work-1']) })
+    expect(added.review.hasChanges).toBe(true)
+    expect(added.build([bedroom]).materials).toHaveLength(2)
+  })
+
+  it('keeps distinct rooms and multiple operations in the same new draft', () => {
+    const workItems = [workItem(), workItem({ id: 'second' }), workItem({ id: 'other', areaName: 'Bedroom 2' })]
+    const input = { draft: draft({ workItems }), selection: selection({ workItems: new Set(workItems.map(item => item.id)) }),
+      mode: 'replace' as const, current: current() }
+    expect(planAiDraftApplication(input).build([bedroom]).materials).toHaveLength(3)
+    const protectedRow = { ...createAiDraftMaterialItem(workItem(), bedroom), logicalKey: 'timber' }
+    const previous = createAiDraftMaterialItem(workItem(), { ...bedroom, name: 'Existing' })
+    const protectedState = { ...current(), materials: [protectedRow, previous], protectedMaterialKeys: new Set(['timber']),
+      aiAppliedRows: { materialIds: [protectedRow.id, previous.id], lineIds: [], optionLinks: [] } }
+    const plan = planAiDraftApplication({ ...input, current: protectedState })
+    expect(plan.review.duplicateWorkItemIds).toEqual(['work-1', 'second'])
+    expect(plan.build([bedroom]).materials.map(row => row.areaName)).toEqual([bedroom.name, 'Bedroom 2'])
+    const blocked = planAiDraftApplication({ ...input, current: protectedState, selection: selection() })
+    expect(blocked.review.replaceCounts.materials).toBe(0)
+    expect(blocked.build([bedroom]).materials).toEqual(protectedState.materials)
+  })
+
   it('only applies selected items and keeps existing materials', () => {
     const existing = createAiDraftMaterialItem(workItem(), bedroom)
     const plan = planAiDraftApplication({
@@ -147,7 +196,7 @@ describe('planAiDraftApplication', () => {
         publicLines: [publicLine(), publicLine({ id: 'unselected-line' })],
       }),
       selection: selection({ areas: new Set(), formulaScopes: new Set() }), mode: 'append',
-      current: { ...current(), materials: [existing] }, generateId: generateLineIds(),
+      current: { ...current(), materials: [existing] }, generateId: generateLineIds(), addSeparately: new Set(['work-1']),
     })
     const result = plan.build([bedroom])
 
@@ -172,17 +221,19 @@ describe('planAiDraftApplication', () => {
     expect(result.appliedLineIds).toEqual(['new-line-1'])
   })
 
-  it('replaces only non-Jobber-linked lines in replace mode', () => {
+  it('protects manual, comparison and Jobber-linked lines and only replaces known generated rows', () => {
     const linked = formLine({ id: 'linked-1', jobberLineItemId: 'jobber-line-1', optional: true })
     const plan = planAiDraftApplication({
       draft: draft(), selection: selection(), mode: 'replace',
-      current: { ...current(), jobberQuoteLines: [formLine(), linked, formLine({ id: 'manual-2' })] },
+      current: { ...current(), jobberQuoteLines: [formLine(), linked, formLine({ id: 'manual-2' }),
+        formLine({ id: 'comparison', paintComparisonKey: 'paint' }), formLine({ id: 'generated' })],
+        aiAppliedRows: { materialIds: [], lineIds: ['linked-1', 'comparison', 'generated'], optionLinks: [] } },
       generateId: generateLineIds(),
     })
     const result = plan.build([bedroom])
 
-    expect(result.jobberQuoteLines.map((line) => line.id)).toEqual(['linked-1', 'new-line-1', 'new-line-2'])
-    expect(result.jobberQuoteLines[0]).toBe(linked)
+    expect(result.jobberQuoteLines.map((line) => line.id)).toEqual(['manual-1', 'linked-1', 'manual-2', 'comparison', 'new-line-1', 'new-line-2'])
+    expect(result.jobberQuoteLines[1]).toBe(linked)
   })
 
   it('copies catalog linking and tax flags while leaving initial unit prices zero', () => {
@@ -199,6 +250,14 @@ describe('planAiDraftApplication', () => {
     expect(result.jobberQuoteLines[1].linkedProductOrServiceId).toBeUndefined()
     expect(result.jobberQuoteLines.every((line) => !line.jobberLineItemId)).toBe(true)
     expect(result.appliedLineIds).toEqual(result.jobberQuoteLines.slice(0, 2).map((line) => line.id))
+  })
+
+  it('adds just one valid Total when a Basic line also has a Total label', () => {
+    const basic = template(['Total ex GST'])
+    basic.items[0] = { ...basic.items[0], kind: 'line_item', quantity: '1', clientVisible: true }
+    const next = planAiDraftApplication({ draft: draft(), selection: selection(), mode: 'append', current: current(), templates: [basic] }).build([bedroom])
+    expect(next.jobberQuoteLines.filter(line => /^total\b/i.test(line.name))).toHaveLength(1)
+    expect(next.jobberQuoteLines.at(-1)?.id).toBe(next.totalLineId)
   })
 
   it('appends AI scope, the first Basic template in supplied order and one priced Total last', () => {
@@ -243,12 +302,13 @@ describe('planAiDraftApplication', () => {
       current: { ...current(), jobberQuoteLines: [total, formLine(), linked] }, templates: [template()],
     }).build([bedroom])
 
-    expect(result.jobberQuoteLines.map(line => line.name)).toEqual(['Existing scope', 'Paint walls', 'Vivid white', 'EXCEPTIONS', ' TOTAL ex GST '])
+    expect(result.jobberQuoteLines.map(line => line.name)).toEqual(['Manual line', 'Existing scope', 'Paint walls', 'Vivid white', 'EXCEPTIONS', ' TOTAL ex GST '])
+    expect(result.aiAppliedRows.lineIds).toEqual(result.appliedLineIds)
     expect(result.jobberQuoteLines.at(-1)).toBe(total)
     expect(result.totalLineId).toBe('existing-total')
   })
 
-  it('drops later unlinked current duplicates but preserves every Jobber-linked duplicate', () => {
+  it('preserves all existing duplicates and skips only new conflicting names', () => {
     const first = formLine({ name: ' Existing  scope ' })
     const linked = formLine({ id: 'linked', name: 'existing scope', jobberLineItemId: 'jobber-scope' })
     const result = planAiDraftApplication({
@@ -257,9 +317,8 @@ describe('planAiDraftApplication', () => {
       templates: [template(['EXISTING SCOPE'])],
     }).build([bedroom])
 
-    expect(result.jobberQuoteLines.slice(0, 2)).toEqual([first, linked])
-    expect(result.jobberQuoteLines.map(line => line.id)).toEqual(['manual-1', 'linked', result.totalLineId])
-    expect(result.removedDuplicateCount).toBe(3)
+    expect(result.jobberQuoteLines.map(line => line.id)).toEqual(['manual-1', 'duplicate', 'linked', result.totalLineId])
+    expect(result.removedDuplicateCount).toBe(2)
     expect(result.appliedLineIds).toEqual([])
   })
 
@@ -285,7 +344,7 @@ describe('planAiDraftApplication', () => {
     expect(result.totalLineId).not.toBe(existing.id)
     expect(result.jobberQuoteLines.at(-1)).toMatchObject({ name: 'Total', clientVisible: true, quantity: '1' })
     const allocated = reallocateAiLinePrices(result.jobberQuoteLines, {
-      [result.totalLineId]: { priceSource: 'allocated', priceWeight: 100, catalogUnitPrice: null },
+      [result.totalLineId!]: { priceSource: 'allocated', priceWeight: 100, catalogUnitPrice: null },
     }, '1100')
     expect(allocated.lines[0]).toBe(existing)
     expect(allocated.lines.at(-1)?.unitPrice).toBe('1000.00')
@@ -391,8 +450,64 @@ describe('AI optional item application', () => {
       current: { ...current(), options, jobberQuoteLines: [formLine({ id: 'editable' }), formLine({ id: 'linked', name: 'Linked', jobberLineItemId: 'jobber-1' })],
         aiLineMeta: { editable: { priceSource: 'none', priceWeight: 0, catalogUnitPrice: null, optionId: 'editable-option' }, linked: { priceSource: 'none', priceWeight: 0, catalogUnitPrice: null, optionId: 'jobber-option' } } },
     }).build([bedroom])
-    expect(result.options.map(option => option.id)).toEqual(mode === 'append' ? options.map(option => option.id) : ['jobber-option', 'manual-option'])
+    expect(result.options).toEqual(options)
     expect(options).toHaveLength(3)
+  })
+
+  it('applies the last formula per scope consistently and ignores a net no-op', () => {
+    const formulaSelections = [...draft().formulaSelections, { scope: 'interior' as const, selectedMin: 1 as const, selectedMax: 2 as const, rationale: '' }]
+    const input = { draft: draft({ formulaSelections, optionalItems: [optionalItem], workItems: [optionWork], publicLines: [] }),
+      mode: 'replace' as const, current: current() }
+    expect(planAiDraftApplication({ ...input, selection: selection() }).review.hasChanges).toBe(false)
+    const selected = selection({ workItems: new Set([optionWork.id]), optionalItems: new Set([optionalItem.id]) })
+    const next = planAiDraftApplication({ ...input, selection: selected }).build([bedroom])
+    expect(next.options[0]).toMatchObject(next.areaFormulaSelections.interior)
+  })
+
+  it('retains the exact existing description on replacement by service ID or normalized name, including options', () => {
+    const selected = selection({ optionalItems: new Set([optionalItem.id]) })
+    const original = '  Original wording\n\n  Two coats.  '
+    const first = planAiDraftApplication({ draft: draft({ publicLines: [publicLine({ description: original })], optionalItems: [optionalItem] }),
+      selection: selected, current: current(), mode: 'append' }).build([bedroom])
+    const { lineId, optionId } = first.optionLineLinks[0]
+    const next = planAiDraftApplication({
+      draft: draft({ publicLines: [publicLine({ name: 'Renamed service', description: 'Rewritten' })],
+        optionalItems: [{ ...optionalItem, name: ' EXTRA  Ceiling ', description: 'Rewritten' }] }),
+      selection: selected, mode: 'replace', current: { ...current(), ...first,
+        aiLineMeta: { [lineId]: { priceSource: 'none', priceWeight: 0, catalogUnitPrice: null, optionId } } },
+    }).build([bedroom])
+    expect(next.jobberQuoteLines.map(line => line.description)).toEqual([original, optionalItem.description, ''])
+  })
+
+  it('allows switching names between replaced public lines and options without losing either', () => {
+    const selected = selection({ optionalItems: new Set([optionalItem.id]) })
+    const first = planAiDraftApplication({ draft: draft({ optionalItems: [optionalItem] }), selection: selected, current: current(), mode: 'append' }).build([bedroom])
+    const { lineId, optionId } = first.optionLineLinks[0]
+    const plan = planAiDraftApplication({
+      draft: draft({ publicLines: [publicLine({ name: optionalItem.name })], optionalItems: [{ ...optionalItem, name: 'Paint walls' }] }),
+      selection: selected, mode: 'replace', current: { ...current(), ...first,
+        aiLineMeta: { [lineId]: { priceSource: 'none', priceWeight: 0, catalogUnitPrice: null, optionId } } },
+    })
+    expect(plan.review.skippedNames).toEqual([])
+    expect(plan.build([bedroom]).jobberQuoteLines.map(row => row.name)).toEqual([optionalItem.name, 'Paint walls', 'Total'])
+  })
+
+  it.each(['owned', 'imported', 'linked', 'edited'] as const)('only replaces a complete unprotected AI option pair: %s', status => {
+    const input = { draft: draft({ optionalItems: [optionalItem], workItems: [optionWork], publicLines: [] }),
+      selection: selection({ optionalItems: new Set([optionalItem.id]), workItems: new Set([optionWork.id]) }), mode: 'replace' as const }
+    const first = planAiDraftApplication({ ...input, current: current() }).build([bedroom])
+    const { lineId, optionId } = first.optionLineLinks[0]
+    if (status === 'linked') first.jobberQuoteLines[0].jobberLineItemId = 'linked'
+    if (status === 'imported') first.options[0].sourceJobberLineItemIds = ['imported']
+    if (status === 'edited') first.aiAppliedRows.optionLinks = []
+    const plan = planAiDraftApplication({ ...input, current: { ...current(), ...first,
+      aiLineMeta: { [lineId]: { priceSource: 'none', priceWeight: 0, catalogUnitPrice: null, optionId } } } })
+    expect(plan.review.replaceCounts.options).toBe(status === 'owned' ? 1 : 0)
+    const second = plan.build([bedroom])
+    expect(second.options).toHaveLength(1)
+    expect(second.options[0].id === optionId).toBe(status !== 'owned')
+    expect(second.jobberQuoteLines.some(row => row.id === lineId)).toBe(status !== 'owned')
+    expect(plan.review.hasChanges).toBe(status === 'owned')
   })
 
   it('applies nothing from a deselected optional item even when its work items remain selected', () => {
@@ -404,7 +519,8 @@ describe('AI optional item application', () => {
     expect(plan.areasToCreate).toEqual([])
     expect(result.materials).toEqual([])
     expect(result.options).toEqual([])
-    expect(result.jobberQuoteLines.map(line => line.name)).toEqual(['Total'])
+    expect(result.jobberQuoteLines).toEqual([])
+    expect(result.areaFormulaSelections.interior).toEqual({ selectedMin: 3, selectedMax: 5 })
   })
 
   it('allows optional cards without selected materials and defaults their formula picks', () => {
@@ -415,7 +531,7 @@ describe('AI optional item application', () => {
     expect(result.options[0]).toMatchObject({ materials: [], selectedMin: 4, selectedMax: 1 })
   })
 
-  it('replaces orphan option cards with the same normalized title when creating a new optional line', () => {
+  it('protects orphan option cards with the same normalized title', () => {
     const options: QuoteOptionItem[] = [
       { id: 'orphan-1', title: ' EXTRA  ceiling ', materials: [], selectedMin: 4, selectedMax: 1, isExpanded: false },
       { id: 'orphan-2', title: 'Extra ceiling', materials: [], selectedMin: 4, selectedMax: 1, isExpanded: false },
@@ -426,9 +542,9 @@ describe('AI optional item application', () => {
       selection: selection({ optionalItems: new Set([optionalItem.id]), workItems: new Set([optionWork.id]) }),
       mode: 'append', current: { ...current(), options },
     }).build([bedroom])
-    expect(result.options.map(option => option.title)).toEqual(['Other work', optionalItem.name])
-    expect(result.options[1].materials).toHaveLength(1)
-    expect(result.optionLineLinks).toEqual([{ lineId: result.jobberQuoteLines[1].id, optionId: result.options[1].id }])
+    expect(result.options).toEqual(options)
+    expect(result.optionLineLinks).toEqual([])
+    expect(result.jobberQuoteLines.some(line => line.name === optionalItem.name)).toBe(false)
     expect(options).toHaveLength(3)
   })
 })
@@ -514,6 +630,31 @@ describe('createAiDraftMaterialItem', () => {
 })
 
 describe('reallocateAiLinePrices', () => {
+  it('protects manual option prices without deducting them from Main or freezing other options', () => {
+    const lines = [formLine({ id: 'a', manualUnitPrice: true, unitPrice: '0' }),
+      formLine({ id: 'b', manualUnitPrice: true, unitPrice: '-35.00' }), formLine({ id: 'c' }),
+      formLine({ id: 'total', name: 'Total' }), formLine({ id: 'regular', manualUnitPrice: true, unitPrice: '25' })]
+    const option = (optionId: string) => ({ priceSource: 'none' as const, priceWeight: 0, catalogUnitPrice: null, optionId })
+    const metadata = { a: option('x'), b: option('y'), c: option('z'),
+      regular: { priceSource: 'catalog' as const, priceWeight: 0, catalogUnitPrice: '500.00' },
+      total: { priceSource: 'allocated' as const, priceWeight: 100, catalogUnitPrice: null } }
+    const next = reallocateAiLinePrices(lines, metadata, '1100', { x: '250', y: '99', z: '120' })
+    expect(next.lines.map(line => line.unitPrice)).toEqual(['0', '-35.00', '120.00', '975.00', '25'])
+    expect(next.result.unitPrices).toEqual({ total: '975.00' })
+  })
+
+  it('skips a manual Total and still prices automatic options even with no main calculation', () => {
+    const lines = [formLine({ id: 'total', name: 'Total', manualUnitPrice: true, unitPrice: '875' }),
+      formLine({ id: 'option', name: 'Trim' })]
+    const next = reallocateAiLinePrices(lines, {
+      total: { priceSource: 'allocated', priceWeight: 100, catalogUnitPrice: null },
+      option: { priceSource: 'none', priceWeight: 0, catalogUnitPrice: null, optionId: 'x' },
+    }, '0', { x: '45' })
+    expect(next.lines.map(line => line.unitPrice)).toEqual(['875', '45.00'])
+    expect(next.result.unitPrices).not.toHaveProperty('total')
+    expect(next.result.status).toBe('skipped')
+  })
+
   it('preserves a manual empty-option price while updating a calculated option and excluding both from Total', () => {
     const lines = [formLine({ id: 'empty', unitPrice: '175.50' }), formLine({ id: 'calculated', unitPrice: '200' }), formLine({ id: 'total', name: 'Total' })]
     const result = reallocateAiLinePrices(lines, {
@@ -545,7 +686,7 @@ describe('reallocateAiLinePrices', () => {
     }).build([bedroom])
     const metadata = {
       [built.appliedLineIds[0]]: { priceSource: 'none' as const, priceWeight: 0, catalogUnitPrice: null },
-      [built.totalLineId]: { priceSource: 'allocated' as const, priceWeight: 100, catalogUnitPrice: null },
+      [built.totalLineId!]: { priceSource: 'allocated' as const, priceWeight: 100, catalogUnitPrice: null },
     }
     const allocated = reallocateAiLinePrices(built.jobberQuoteLines, metadata, '1100')
     expect(allocated.lines.map(line => line.unitPrice)).toEqual(['300.00', '50.00', '0.00', '0', '0', '700.00'])
@@ -586,6 +727,14 @@ describe('reallocateAiLinePrices', () => {
     expect(result.lines.map((line) => line.unitPrice)).toEqual(['300.00', '420.00', '280.00'])
     expect(result.lines[0]).toBe(manual)
     expect(lines).toEqual(original)
+  })
+
+  it('rounds each public line before reserving manual amounts for Total', () => {
+    const lines = ['a', 'b'].map(id => formLine({ id, unitPrice: '1.01', quantity: '0.5' }))
+    const result = reallocateAiLinePrices([...lines, formLine({ id: 'remaining', name: 'Total' })], {
+      remaining: { priceSource: 'allocated', catalogUnitPrice: null, priceWeight: 100 },
+    }, '110')
+    expect(result.lines.at(-1)?.unitPrice).toBe('98.98')
   })
 
   it('sums manual unit prices times fractional quantities using decimal arithmetic', () => {

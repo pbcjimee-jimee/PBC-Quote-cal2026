@@ -1,8 +1,8 @@
 import { createQuote, updateQuote } from '@/lib/actions/quotes'
 import type { PricingSettings } from '@/lib/calculator'
 import Decimal from 'decimal.js'
-import { decimalFromInput } from '@/lib/quote-labour'
-import { parsePublicLineMoney, signedPublicDecimalFromInput } from '@/lib/public-line-money'
+import { decimalFromInput, type LegacyQuoteLabour } from '@/lib/quote-labour'
+import { parsePublicLineMoney, publicLineTotal } from '@/lib/public-line-money'
 import type { PaintComparison } from '@/lib/paint-comparison-types'
 import type { JobberQuoteDraft } from '@/lib/jobber/mapper'
 import type { JobberSnapshotChangeStatus } from '@/lib/jobber/snapshot-diff'
@@ -34,6 +34,7 @@ export interface QuoteFormSavePayloadInput {
   selectedMax: FormulaNumber
   areaFormulaSelections?: AreaFormulaSelections
   materials: MaterialItem[]
+  legacyLabour?: LegacyQuoteLabour
   options: QuoteOptionItem[]
   memos: QuoteMemoItem[]
   paintComparison?: PaintComparison | null
@@ -62,9 +63,7 @@ export interface JobberSyncPreviewInput {
 
 export function calculateJobberSyncPreview({ pbcSubtotal, jobberQuoteLines }: JobberSyncPreviewInput) {
   const pbcSubtotalDecimal = decimalFromInput(pbcSubtotal)
-  const lineTotal = (line: JobberSyncPreviewLine) => line.totalPrice !== null && line.totalPrice !== undefined && String(line.totalPrice).trim() !== ''
-    ? signedPublicDecimalFromInput(line.totalPrice)
-    : decimalFromInput(line.quantity).mul(signedPublicDecimalFromInput(line.unitPrice))
+  const lineTotal = (line: JobberSyncPreviewLine) => publicLineTotal(line) ?? 0
   const isOptional = (line: JobberSyncPreviewLine) => line.optionalWritePolicy === 'set_true' || (line.optionalWritePolicy !== 'set_false' && line.optional === true)
   const jobberPublicLineTotal = jobberQuoteLines.reduce((total, line) => {
     if (line.kind !== 'line_item' || line.clientVisible === false) return total
@@ -100,6 +99,7 @@ export function buildQuoteSavePayload({
   selectedMax,
   areaFormulaSelections,
   materials,
+  legacyLabour,
   options,
   memos,
   paintComparison,
@@ -111,6 +111,7 @@ export function buildQuoteSavePayload({
   }
   const totals = calculateMainQuoteTotals({
     materials,
+    legacyLabour,
     selectedMin,
     selectedMax,
     areaFormulaSelections: normalizedAreaFormulaSelections,
@@ -139,6 +140,7 @@ export function buildQuoteSavePayload({
       description: line.description,
       quantity: Number(decimalFromInput(line.quantity).toString()),
       unitPrice: (() => { const price = parsePublicLineMoney(line.unitPrice); if (!price.ok) throw new Error('Enter a valid public unit price.'); return Number(price.value.toString()) })(),
+      manualUnitPrice: line.manualUnitPrice,
       taxable: line.taxable,
       clientVisible: line.clientVisible,
       jobberLineItemId: line.jobberLineItemId,
@@ -153,7 +155,7 @@ export function buildQuoteSavePayload({
     })),
     workType,
     workingDays: Number(totals.totalWorkingDays.toString()),
-    labourPerDay: Number(totals.totalLabourPerDay.toString()),
+    labourPerDay: Number(legacyLabour?.labourPerDay ?? totals.totalLabourPerDay.toString()),
     materialMarket: Number(totals.materialMarket.toString()),
     materialActual: Number(totals.materialActual.toString()),
     selectedMin,
@@ -169,8 +171,8 @@ export function buildQuoteSavePayload({
       marketPriceSnapshot: Number(decimalFromInput(item.marketPrice).toString()),
       actualPriceSnapshot: Number(decimalFromInput(item.actualPrice).toString()),
       quantity: Number(decimalFromInput(item.quantity).toString()),
-      workingDays: Number(decimalFromInput(item.workingDays).toString()),
-      labourPerDay: Number(decimalFromInput(item.labourPerDay).toString()),
+      workingDays: legacyLabour ? undefined : Number(decimalFromInput(item.workingDays).toString()),
+      labourPerDay: legacyLabour ? undefined : Number(decimalFromInput(item.labourPerDay).toString()),
       areaId: item.areaId,
       areaNameSnapshot: item.areaName,
       areaScopeSnapshot: item.areaScope,

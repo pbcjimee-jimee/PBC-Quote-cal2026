@@ -3,7 +3,7 @@
 import { startTransition, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { AiQuoteAvailability } from '@/lib/ai-quote/config'
 import type { AiQuoteDraft, AiQuoteDraftWorkItem, DraftJobberContext } from '@/lib/ai-quote/types'
-import type { AiDraftSelection, AiLineApplyMode } from './ai-draft-apply'
+import type { AiDraftApplyPlan, AiDraftSelection, AiLineApplyMode } from './ai-draft-apply'
 import { AREA_SCOPE_LABELS } from '@/lib/areas/constants'
 
 export interface AiDraftPanelProps {
@@ -11,13 +11,14 @@ export interface AiDraftPanelProps {
   hasActiveKnowledge: boolean
   jobberContext: DraftJobberContext | null
   photoLookup: { quoteNumber: string; address: string } | null
-  hasExistingPublicLines: boolean
   appliedRunId: string | null
-  onApply(input: { runId: string; draft: AiQuoteDraft; selection: AiDraftSelection; mode: AiLineApplyMode }): Promise<void>
+  onReview?(input: ApplyInput): AiDraftApplyPlan['review']
+  onApply(input: ApplyInput): Promise<void | 'stale' | 'cancelled'>
   onReallocate(): void
 }
 
 type DraftResult = { runId: string; draft: AiQuoteDraft }
+type ApplyInput = DraftResult & { selection: AiDraftSelection; mode: AiLineApplyMode; addSeparately: ReadonlySet<string>; signal?: AbortSignal }
 type PhotoFolder = { id: string; name: string }
 type PhotoFolders = { connected: boolean; selected: PhotoFolder | null; candidates: PhotoFolder[]; photoCount: number | null }
 type PhotoLabel = { ref: number; name: string }
@@ -71,12 +72,13 @@ function Checklist({ title, items, selected, onToggle, disabled = false }: {
   )
 }
 
-export function AiDraftPanel({ availability, hasActiveKnowledge, jobberContext, photoLookup, hasExistingPublicLines, appliedRunId, onApply, onReallocate }: AiDraftPanelProps) {
+export function AiDraftPanel({ availability, hasActiveKnowledge, jobberContext, photoLookup, appliedRunId, onReview, onApply, onReallocate }: AiDraftPanelProps) {
   const id = useId()
   const [memo, setMemo] = useState('')
   const [result, setResult] = useState<DraftResult | null>(null)
   const [selection, setSelection] = useState<AiDraftSelection>({ areas: new Set(), publicLines: new Set(), optionalItems: new Set(), workItems: new Set(), formulaScopes: new Set(), photoAdjustments: new Set() })
   const [mode, setMode] = useState<AiLineApplyMode>('append')
+  const [addSeparately, setAddSeparately] = useState<Set<string>>(new Set())
   const [loading, setLoading] = useState(false)
   const [applying, setApplying] = useState(false)
   const [elapsed, setElapsed] = useState(0)
@@ -93,13 +95,16 @@ export function AiDraftPanel({ availability, hasActiveKnowledge, jobberContext, 
   const [hasApplied, setHasApplied] = useState(false)
   const [status, setStatus] = useState('')
   const requestRef = useRef<AbortController | null>(null)
-  const applyingRef = useRef(false)
+  const applyingRef = useRef<AbortController | null>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const returnToNotes = useRef(false)
   const disabled = !availability.enabled || !hasActiveKnowledge || dailyLimit
+  const review = result && onReview?.({ ...result, selection, mode, addSeparately })
   const hasSelection = [selection.publicLines, selection.optionalItems, selection.formulaScopes].some(items => items.size > 0)
     || Boolean(result?.draft.workItems.some(item => item.optionalItemId === null && selection.workItems.has(item.id)))
   const quoteNumber = photoLookup?.quoteNumber
+  const canApply = hasSelection && (review?.hasChanges ?? true) && !disabled && !applying
   const address = photoLookup?.address
   const progress = `${phase === 'photos' ? 'Analysing photos…' : 'Writing the quote…'} ${elapsed}s`
   const canContinueWithoutPhotos = photoError || (error === 'request' && photoLookup && includePhotos && photos?.selected)
@@ -144,7 +149,10 @@ export function AiDraftPanel({ availability, hasActiveKnowledge, jobberContext, 
     return () => { clearTimeout(timeout); controller.abort() }
   }, [quoteNumber, address, availability.enabled])
 
-  useEffect(() => () => requestRef.current?.abort(), [])
+  useEffect(() => () => {
+    requestRef.current?.abort()
+    applyingRef.current?.abort()
+  }, [])
   useEffect(() => {
     if (!loading) return
     const startedAt = Date.now()
@@ -152,6 +160,11 @@ export function AiDraftPanel({ availability, hasActiveKnowledge, jobberContext, 
     return () => clearInterval(timer)
   }, [loading, phase])
   useEffect(() => { if (result) headingRef.current?.focus?.() }, [result])
+  useEffect(() => {
+    if (result || applying || !returnToNotes.current) return
+    returnToNotes.current = false
+    inputRef.current?.focus?.()
+  }, [result, applying])
 
   async function createDraft(withoutPhotos = false) {
     if (requestRef.current || applyingRef.current || disabled || !memo.trim()) return
@@ -238,6 +251,7 @@ export function AiDraftPanel({ availability, hasActiveKnowledge, jobberContext, 
         photoAdjustments: new Set(next.draft.workItems.filter(item => item.photoAdjustment).map(item => item.id)),
       })
       setMode('append')
+      setAddSeparately(new Set())
       setResult(next)
       setStatus('Draft ready for review.')
     } catch {
@@ -267,32 +281,62 @@ export function AiDraftPanel({ availability, hasActiveKnowledge, jobberContext, 
   }
 
   async function apply() {
-    if (!result || applyingRef.current || !hasSelection) return
-    applyingRef.current = true
+    if (!result || applyingRef.current || !canApply) return
+    const controller = new AbortController()
+    applyingRef.current = controller
     setApplying(true)
     setError(null)
     try {
-      await onApply({ ...result, selection, mode })
+      const outcome = await onApply({ ...result, selection, mode, addSeparately, signal: controller.signal })
+      if (controller.signal.aborted) return
+      if (outcome) {
+        setAddSeparately(new Set())
+        setStatus(outcome === 'stale' ? 'Quote changed. Review the draft again before applying.' : 'Apply cancelled. Your quote has not changed.')
+        return
+      }
       setHasApplied(true)
+      returnToNotes.current = true
       setResult(null)
       setStatus(APPLIED_STATUS)
-      inputRef.current?.focus?.()
     } catch {
+      if (controller.signal.aborted) return
       setError('apply')
       setStatus('Unable to apply the draft. Your quote has not changed. Please try again.')
     } finally {
-      applyingRef.current = false
+      applyingRef.current = null
       setApplying(false)
     }
   }
 
   function toggle(group: Exclude<keyof AiDraftSelection, 'areas'>, key: string) {
+    if (applyingRef.current) return
+    setAddSeparately(new Set())
     setSelection(current => {
       const next = new Set<string>(current[group])
       if (next.has(key)) next.delete(key)
       else next.add(key)
       return { ...current, [group]: next }
     })
+  }
+
+  function chooseMode(value: AiLineApplyMode) {
+    setMode(value)
+    setAddSeparately(new Set())
+  }
+
+  function setSeparate(key: string, add: boolean) {
+    const ids = new Set(addSeparately)
+    if (add) ids.add(key)
+    else ids.delete(key)
+    setAddSeparately(ids)
+  }
+
+  function discard() {
+    applyingRef.current?.abort()
+    returnToNotes.current = true
+    setResult(null)
+    setError(null)
+    setStatus('Draft discarded.')
   }
 
   function reviewWorkItem(item: AiQuoteDraftWorkItem) {
@@ -311,7 +355,12 @@ export function AiDraftPanel({ availability, hasActiveKnowledge, jobberContext, 
       <h2 id={`${id}-title`} className="pbc-paneltitle">Draft with AI</h2>
       <p>Describe the job and list the items to quote. AI fills the quote lines and prices for you to review.</p>
       {!availability.enabled ? <p className="pbc-bodytext">{availability.message}</p> : !hasActiveKnowledge ? <p className="pbc-bodytext">An approved AI guide is needed. <a href="/settings?tab=ai">Approve an AI guide in Settings &gt; AI</a></p> : null}
-      {appliedRunId ? <div className="pbc-alert pbc-alert--warning"><p>{APPLIED_STATUS}</p><button type="button" className="pbc-btn pbc-btn--ghost pbc-btn--sm" onClick={onReallocate} disabled={loading || applying}>Recalculate AI prices</button></div> : null}
+      {appliedRunId ? (
+        <div className="pbc-alert pbc-alert--warning pbc-alert--stack">
+          <p>{APPLIED_STATUS}</p>
+          <button type="button" className="pbc-btn pbc-btn--ghost pbc-btn--sm" onClick={onReallocate} disabled={loading || applying}>Recalculate AI prices</button>
+        </div>
+      ) : null}
       {!draft ? <>
         <label className="pbc-field__label" htmlFor={`${id}-notes`}>Job notes</label>
         <textarea ref={inputRef} id={`${id}-notes`} className="pbc-textarea" rows={5} maxLength={8000} value={memo} onChange={event => setMemo(event.target.value.slice(0, 8000))} disabled={disabled || loading || applying} aria-describedby={`${id}-privacy ${id}-count`} placeholder="e.g. Interior repaint: 3 bedrooms walls and ceilings, hallway, living room walls only. Bed 2 cracks above window need patching. Doors and frames in enamel. Low sheen." />
@@ -344,16 +393,33 @@ export function AiDraftPanel({ availability, hasActiveKnowledge, jobberContext, 
         {draft.photoFindings.length > 0 ? <div><h4>Found in photos</h4><ul>{draft.photoFindings.map((finding, index) => <li key={index}>{finding.area} — {finding.issue} (<PhotoRefs refs={finding.photoRefs} labels={photoLabels} />)</li>)}</ul></div> : null}
         {draft.questions.length + draft.warnings.length > 0 ? <div className="pbc-alert pbc-alert--warning pbc-ai-draft__warnings"><h4>Check before saving</h4><ul>{[...draft.questions, ...draft.warnings].map((text, index) => <li key={index}>{text}</li>)}</ul></div> : null}
         {draft.findings.length > 0 ? <><h4>Findings</h4><ul>{draft.findings.map((finding, index) => <li key={index}>{finding.area}: {finding.issue} — {finding.evidence} <span className="pbc-bodytext">({finding.confidence} confidence)</span></li>)}</ul></> : null}
-        <Checklist title="Quote lines" items={draft.publicLines.map(line => ({ id: line.id, label: `${line.name} · Qty ${line.quantity}`, rationale: line.rationale }))} selected={selection.publicLines} onToggle={key => toggle('publicLines', key)} />
+        <Checklist disabled={applying} title="Quote lines" items={draft.publicLines.map(line => ({ id: line.id, label: `${line.name} · Qty ${line.quantity}`, rationale: line.rationale }))} selected={selection.publicLines} onToggle={key => toggle('publicLines', key)} />
         <Checklist title="Optional items" items={draft.optionalItems.map(item => ({ id: item.id, label: `${item.name} · priced separately in Options`, rationale: item.rationale,
           detail: <Checklist title={`${item.name} materials and labour`} items={draft.workItems.filter(workItem => workItem.optionalItemId === item.id).map(reviewWorkItem)} selected={selection.workItems} onToggle={key => toggle('workItems', key)} disabled={!selection.optionalItems.has(item.id) || applying} />,
-        }))} selected={selection.optionalItems} onToggle={key => toggle('optionalItems', key)} />
+        }))} disabled={applying} selected={selection.optionalItems} onToggle={key => toggle('optionalItems', key)} />
         <p className="pbc-bodytext">The Basic template and a Total line are added automatically.</p>
-        <Checklist title="Materials and labour" items={draft.workItems.filter(item => item.optionalItemId === null).map(reviewWorkItem)} selected={selection.workItems} onToggle={key => toggle('workItems', key)} />
-        <Checklist title="Formula picks" items={draft.formulaSelections.map(formula => ({ id: formula.scope, label: `${AREA_SCOPE_LABELS[formula.scope]}: low Formula ${formula.selectedMin}, high Formula ${formula.selectedMax}`, rationale: formula.rationale }))} selected={selection.formulaScopes} onToggle={key => toggle('formulaScopes', key)} />
-        {hasExistingPublicLines ? <fieldset className="pbc-ai-draft__group"><legend>Apply quote lines</legend><label><input type="radio" name={`${id}-mode`} checked={mode === 'append'} onChange={() => setMode('append')} /> Add to existing lines</label><label><input type="radio" name={`${id}-mode`} checked={mode === 'replace'} onChange={() => setMode('replace')} /> Replace AI-editable lines</label></fieldset> : null}
+        <Checklist disabled={applying} title="Materials and labour" items={draft.workItems.filter(item => item.optionalItemId === null).map(reviewWorkItem)} selected={selection.workItems} onToggle={key => toggle('workItems', key)} />
+        <Checklist disabled={applying} title="Formula picks" items={draft.formulaSelections.map(formula => ({ id: formula.scope, label: `${AREA_SCOPE_LABELS[formula.scope]}: low Formula ${formula.selectedMin}, high Formula ${formula.selectedMax}`, rationale: formula.rationale }))} selected={selection.formulaScopes} onToggle={key => toggle('formulaScopes', key)} />
+        <fieldset className="pbc-ai-draft__group" disabled={applying}>
+          <legend>Apply draft</legend>
+          <label><input type="radio" name={`${id}-mode`} checked={mode === 'append'} onChange={() => chooseMode('append')} /> Add to existing items</label>
+          <label><input type="radio" name={`${id}-mode`} checked={mode === 'replace'} onChange={() => chooseMode('replace')} /> Replace previous AI items</label>
+        </fieldset>
+        {review && mode === 'replace' ? <p className="pbc-bodytext">
+          Replacing {review.replaceCounts.materials} material rows, {review.replaceCounts.lines} public lines and {review.replaceCounts.options} option pairs.
+          {' '}{review.protectedCount} existing rows will be kept.
+        </p> : null}
+        {review?.skippedNames.length ? <p className="pbc-alert pbc-alert--warning">Skipping duplicate or reserved names — {review.skippedNames.join(', ')}.</p> : null}
+        {draft.workItems.filter(item => review?.duplicateWorkItemIds.includes(item.id)).map(item => (
+          <fieldset key={item.id} className="pbc-ai-draft__group" disabled={applying}>
+            <legend>Already in {item.areaName} · {item.product.name} · Qty {item.quantity}</legend>
+            <label><input type="radio" name={`${id}-match-${item.id}`} checked={!addSeparately.has(item.id)} onChange={() => setSeparate(item.id, false)} /> Keep existing</label>
+            <label><input type="radio" name={`${id}-match-${item.id}`} checked={addSeparately.has(item.id)} onChange={() => setSeparate(item.id, true)} /> Add separately</label>
+          </fieldset>
+        ))}
+        {hasSelection && review && !review.hasChanges ? <p className="pbc-bodytext">No new items or formula changes. Existing items will be kept.</p> : null}
         {!hasSelection ? <p className="pbc-bodytext" role="status">Select at least one item to apply.</p> : null}
-        <div className="pbc-ai-draft__actions"><button type="button" className="pbc-btn pbc-btn--primary" disabled={applying || !hasSelection} onClick={() => void apply()}>{applying ? 'Applying draft...' : 'Apply to quote'}</button><button type="button" className="pbc-btn pbc-btn--ghost" disabled={applying} onClick={() => { setResult(null); setError(null); setStatus('Draft discarded.') }}>Discard</button></div>
+        <div className="pbc-ai-draft__actions"><button type="button" className="pbc-btn pbc-btn--primary" disabled={!canApply} onClick={() => void apply()}>{applying ? 'Applying draft...' : 'Apply to quote'}</button><button type="button" className="pbc-btn pbc-btn--ghost" onClick={discard}>Discard</button></div>
       </div> : null}
     </section>
   )
